@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.7';
+  var VERSION = '2.3.0';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1271,6 +1271,21 @@
     hardRefreshBtn.textContent = '🔄 Hard Refresh';
     hardRefreshBtn.onclick = function () { hardRefreshSuite(); };
 
+    var labQuickBtn = document.createElement('button');
+    labQuickBtn.type = 'button';
+    labQuickBtn.className = 'tm-hub-preset-btn';
+    labQuickBtn.style.cssText = 'border-color:rgba(167,139,250,0.5);color:#ddd6fe;';
+    labQuickBtn.title = 'Open the Guidelines Training Lab (3-Tier Rulebook, Thread Miner & AI Distillation)';
+    labQuickBtn.textContent = '🧪 Lab';
+    labQuickBtn.onclick = function () {
+      panel.classList.remove('open');
+      var hb = document.getElementById('tm-hub-toggle-btn');
+      if (hb) hb.classList.remove('active');
+      if (window.TMCore && typeof window.TMCore.openTrainingLab === 'function') {
+        window.TMCore.openTrainingLab('rulebook');
+      }
+    };
+
     var closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'tm-hub-preset-btn';
@@ -1280,6 +1295,7 @@
       var hb = document.getElementById('tm-hub-toggle-btn');
       if (hb) hb.classList.remove('active');
     };
+    headRight.appendChild(labQuickBtn);
     headRight.appendChild(hardRefreshBtn);
     headRight.appendChild(closeBtn);
     head.appendChild(titleWrap);
@@ -1998,6 +2014,23 @@
     ensureStyleStudioLoaded: function () {
       if (!isEnabled('styleStudio')) return Promise.resolve(null);
       return loadBundle('styleStudio');
+    },
+    openTrainingLab: function (initialTab) {
+      if (window.TMTrainingLab && typeof window.TMTrainingLab.open === 'function') {
+        window.TMTrainingLab.open(initialTab || 'rulebook');
+        return;
+      }
+      showToast('⏳ Opening Guidelines Training Lab...', 1800);
+      var chain = window.TMStyleEngine ? Promise.resolve() : loadBundle('styleLinter');
+      chain.then(function () { return loadBundle('styleStudio'); }).then(function () {
+        if (window.TMTrainingLab && typeof window.TMTrainingLab.open === 'function') {
+          window.TMTrainingLab.open(initialTab || 'rulebook');
+        } else {
+          showToast('Could not initialize Training Lab.', 3000);
+        }
+      }).catch(function (err) {
+        showToast('Could not load Training Lab: ' + err.message, 3500);
+      });
     },
     /* Helper to ask Model Ledger what model wrote a turn (returns '' if unavailable) */
     getModelForTurn: function (turnNumber, pageNum) {

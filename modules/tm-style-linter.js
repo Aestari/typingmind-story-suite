@@ -63,106 +63,122 @@
   var DEFAULT_SIDEBAR_WIDTH = 460;
 
   var DEFAULT_CATEGORIES = [
-    'Concrete Language',
-    'Tone & Voice Control',
-    'Pacing & Cadence',
-    'Show Don\'t Tell',
-    'Editorial Meta-Commentary / Intrusion',
-    'Over-Elaboration / Padding',
-    'Artificial Pause / Scene Announcements',
-    'Out-of-Character Register / Synonym Loop',
-    'Staccato / Fragment Cadence',
-    'AI Slop / Stock Phrasing',
-    'Filter / Perception Verbs',
-    'Adverb Stacking',
-    'Perspective / Agency Drift',
-    'Heavy Em-Dash Interruption',
-    'System / Guideline Breach'
+    'Negation & Scaffolding',
+    'Meta & Distancing Tells',
+    'Clinical / Vague Language',
+    'Play-by-Play Tracking',
+    'Declarative Obviousness',
+    'Dialogue & Voice',
+    'Observer / X-Ray POV',
+    'Physical Continuity'
+  ];
+
+  var EDITORIAL_PRINCIPLES = [
+    {
+      name: 'Negation & Scaffolding',
+      summary: 'Circling around edits, building scaffolding around changes, writing "not-X" instead of just Y, repeatedly confirming the same mechanism, or adjacent redundant sentences.'
+    },
+    {
+      name: 'Meta & Distancing Tells',
+      summary: 'Character self-commentary on identity/confusion, narrator editorializing, false dramatic line breaks, distancing phrases ("somehow," "for some reason," "found himself"), filter verbs, or author tells breaking unbroken character perspective.'
+    },
+    {
+      name: 'Clinical / Vague Language',
+      summary: 'Clinical or euphemistic terms ("anatomical structures," "glands activate," generic "wetness") instead of concrete, explicit sensory and anatomical language.'
+    },
+    {
+      name: 'Play-by-Play Tracking',
+      summary: 'Numerical tracking during transformation (8→7→6→5, height/size countdowns), listing every incremental stage instead of flowing in scene time.'
+    },
+    {
+      name: 'Declarative Obviousness',
+      summary: 'Stating what is already clear, obvious transitions ("it transforms"), body parts "learning," overly meta character awareness, or bracketed stage directions.'
+    },
+    {
+      name: 'Dialogue & Voice',
+      summary: 'Dialogue too polished or literary when read aloud, clustering similar vocal beats too close together, or comic-specific vocalizations.'
+    },
+    {
+      name: 'Observer / X-Ray POV',
+      summary: 'Describing internal anatomy forming or rearranging when the narrator/POV cannot see it—X-ray vision instead of external or directly felt cues.'
+    },
+    {
+      name: 'Physical Continuity',
+      summary: 'Magical unexplained clothing shifts, discrete arousal "activation" instead of continuous physical progression, or distribution imbalance where one detail hijacks the scene.'
+    }
   ];
 
   var BUILTIN_RULES = [
     {
-      id: 'rule-editorial-meta',
-      name: 'Editorial Meta-Commentary / Intrusion',
-      category: 'Show Don\'t Tell',
-      craftTag: 'Show Don\'t Tell',
-      origin: 'builtin',
-      regex: /\b(?:It was clear (?:that )?(?:she|he|they|you) (?:was|were)|What I mean to say is|clear intentionality|obvious amusement|unmistakably|undeniably|needless to say)\b/gi,
-      guidance: 'Cut narrator editorializing and external labels; show physical beats and subtext directly.'
-    },
-    {
-      id: 'rule-over-elaboration',
-      name: 'Over-Elaboration / Padding',
-      category: 'Concrete Language',
-      craftTag: 'Concrete Language',
-      origin: 'builtin',
-      regex: /\b(?:different and unexpected and beyond anything|could have possibly imagined or prepared|beyond measure|in every conceivable way|more than words could express)\b/gi,
-      guidance: 'Trim stacked qualifier chains and redundant intensifiers down to one concrete detail.'
-    },
-    {
-      id: 'rule-artificial-pauses',
-      name: 'Artificial Pause / Scene Announcements',
-      category: 'Pacing & Cadence',
-      craftTag: 'Pacing & Cadence',
-      origin: 'builtin',
-      regex: /\[(?:AWKWARD SILENCE|SCENE TRANSITION|PAUSE|TIME JUMP|SHARP INHALE|BREATHLESS EXHALE|BEAT)[^\]]*\]/gi,
-      guidance: 'Remove bracketed stage-direction announcements; convey pauses and transitions through action.'
-    },
-    {
-      id: 'rule-register-synonym-loop',
-      name: 'Out-of-Character Register / Synonym Loop',
-      category: 'Tone & Voice Control',
-      craftTag: 'Tone & Voice Control',
-      origin: 'builtin',
-      regex: /\b(?:physiological manifestations|aroused beyond measure|so incredibly [a-z]+,\s*[a-z]+ beyond)\b/gi,
-      guidance: 'Keep dialogue in-voice and avoid repeating stacked synonyms for the same sensation.'
-    },
-    {
-      id: 'rule-negation-triplet',
-      name: 'Staccato Negation Triplets',
-      category: 'Pacing & Cadence',
-      craftTag: 'Pacing & Cadence',
+      id: 'rule-ed-negation',
+      name: 'Negation & Scaffolding',
+      category: 'Negation & Scaffolding',
+      craftTag: 'Editorial Principle',
       conceptGroup: 'negation_cadence',
       origin: 'builtin',
-      regex: /\bNot\s+[a-z]+[^.!?]{0,30}[.!?]\s+Not\s+[a-z]+[^.!?]{0,30}[.!?]\s+But\b/gi,
-      guidance: 'Replace punchy negating sentence fragments ("Not X. Not Y. But Z.") with flowing prose.'
+      tier: 2,
+      regex: /(?:\bNot\s+[a-z]+[^.!?]{0,36}[.!?]\s+Not\s+[a-z]+[^.!?]{0,36}[.!?]\s+But\b|\bnot\s+(?:a|an|the|just|merely|quite)\s+[a-z\s]{2,26},\s+but\s+(?:a|an|the|rather)\b|\b(?:beyond measure|in every conceivable way|more than words could express|different and unexpected and beyond anything)\b)/gi,
+      guidance: 'State what IS directly instead of "Not X, but Y" scaffolding, negation triplets, or stacked qualifier padding.'
     },
     {
-      id: 'rule-stock-slop',
-      name: 'Stock AI Descriptive Slop',
-      category: 'Concrete Language',
-      craftTag: 'Concrete Language',
+      id: 'rule-ed-meta',
+      name: 'Meta & Distancing Tells',
+      category: 'Meta & Distancing Tells',
+      craftTag: 'Editorial Principle',
       origin: 'builtin',
-      regex: /\b(?:couldn't help but|let out a breath|breath (?:he|she|they|you) didn't know|shiver down (?:his|her|their|your) spine|feline grace|hypnotic movement|ministrations|unbidden|achingly|electricity coursed)\b/gi,
-      guidance: 'Replace stock AI filler phrases with specific, grounded sensory actions.'
+      tier: 2,
+      regex: /(?:\b(?:somehow|for some reason|couldn't help but|unmistakably|undeniably|needless to say|clear intentionality|obvious amusement)\b|\b(?:he|she|they)\s+found\s+(?:himself|herself|themselves)\b|\bIt was clear (?:that )?(?:she|he|they|you) (?:was|were)\b|\b(?:he|she|they)\s+(?:could\s+)?(?:feel|felt|notice|noticed|realize|realized|sense|sensed)\s+(?:that|how)\b)/gi,
+      guidance: 'Maintain unbroken character perspective—cut narrator editorializing, distancing tells ("somehow," "found himself"), and filter verbs.'
     },
     {
-      id: 'rule-filter-verbs',
-      name: 'Filter / Perception Verbs',
-      category: 'Show Don\'t Tell',
-      craftTag: 'Show Don\'t Tell',
+      id: 'rule-ed-clinical',
+      name: 'Clinical / Vague Language',
+      category: 'Clinical / Vague Language',
+      craftTag: 'Editorial Principle',
       origin: 'builtin',
-      regex: /\b(?:he|she|they|you)\s+(?:could\s+)?(?:see|saw|hear|heard|feel|felt|notice|noticed|realize|realized|watch|watched)\s+(?:that|how|the)\b/gi,
-      guidance: 'Remove distancing filter verbs ("saw/felt/noticed that") and describe the sensory event directly.'
+      tier: 2,
+      regex: /\b(?:anatomical structures?|glands?\s+activat(?:e|ed|ing)|physiological manifestations?|biological restructuring|aroused beyond measure|her\s+feminine\s+(?:core|folds|center)|his\s+manhood|ministrations)\b/gi,
+      guidance: 'Replace clinical or euphemistic abstractions with concrete, explicit sensory and anatomical language.'
     },
     {
-      id: 'rule-adverb-stack',
-      name: 'Adverb Stacking (-ly Chains)',
-      category: 'Concrete Language',
-      craftTag: 'Concrete Language',
+      id: 'rule-ed-playbyplay',
+      name: 'Play-by-Play Tracking',
+      category: 'Play-by-Play Tracking',
+      craftTag: 'Editorial Principle',
       origin: 'builtin',
-      regex: /\b[a-z]{3,}ly\b(?:,\s*|\s+and\s+)\b[a-z]{3,}ly\b/gi,
-      guidance: 'Replace paired -ly adverbs with stronger verbs or concrete physical detail.'
+      tier: 2,
+      regex: /(?:\b\d+\s*(?:→|->|to)\s*\d+\s*(?:→|->|to)\s*\d+\b|\b(?:inch by inch|millimeter by millimeter|centimeter by centimeter|stage (?:one|two|three|1|2|3))\b|\bfrom\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+)/gi,
+      guidance: 'Avoid play-by-play numerical countdowns or incremental stage lists; let physical shifts unfold organically in scene time.'
     },
     {
-      id: 'rule-emdash-overuse',
-      name: 'Heavy Em-Dash Interruption',
-      category: 'Pacing & Cadence',
-      craftTag: 'Pacing & Cadence',
+      id: 'rule-ed-obvious',
+      name: 'Declarative Obviousness',
+      category: 'Declarative Obviousness',
+      craftTag: 'Editorial Principle',
       origin: 'builtin',
-      regex: /—[^—\n]{3,65}—/g,
-      skipDialogueBreaks: true,
-      guidance: 'Reduce editorial/narrator em-dash parentheticals while keeping natural dialogue cut-offs.'
+      tier: 2,
+      regex: /(?:\[(?:AWKWARD SILENCE|SCENE TRANSITION|PAUSE|TIME JUMP|SHARP INHALE|BREATHLESS EXHALE|BEAT)[^\]]*\]|\b(?:it|the body|his body|her body)\s+(?:was\s+)?transform(?:s|ing|ed)\b|\b(?:hips|legs|lips|mouth|hands|body|muscles?)\s+(?:were\s+)?learn(?:ed|ing)\s+(?:how\s+)?to\b)/gi,
+      guidance: 'Cut declarative transitions ("it transforms"), body-part "learning," and bracketed stage directions—show the shift through action and sensation.'
+    },
+    {
+      id: 'rule-ed-xray',
+      name: 'Observer / X-Ray POV',
+      category: 'Observer / X-Ray POV',
+      craftTag: 'Editorial Principle',
+      origin: 'builtin',
+      tier: 2,
+      regex: /\b(?:internal\s+(?:organs?|anatomy|structures?)\s+(?:shift|shifted|rearrang|form)|bones?\s+(?:rearrang|reshap|reconfigur|dissolv)(?:ed|ing)\s+(?:beneath|inside|within)|pelvis\s+(?:flared|widened|reshaped)\s+internally|vocal\s+cords?\s+(?:thinned|shortened|tightened))\b/gi,
+      guidance: 'Eliminate X-ray narration of invisible internal anatomy; render only what the POV character can directly see, hear, or physically feel.'
+    },
+    {
+      id: 'rule-ed-continuity',
+      name: 'Physical Continuity',
+      category: 'Physical Continuity',
+      craftTag: 'Editorial Principle',
+      origin: 'builtin',
+      tier: 2,
+      regex: /\b(?:arousal\s+(?:activat(?:ed|ing)|switched\s+on|kicked\s+in|triggered\s+instantly)|(?:clothes?|shirt|pants|jeans|dress|fabric)\s+(?:magically|seamlessly|instantly)\s+(?:shift|shifted|morph|morphed|reshap|reshaped|transform))\b/gi,
+      guidance: 'Maintain physical continuity—no magical unexplained clothing shifts or discrete on/off arousal activation.'
     }
   ];
 
@@ -170,10 +186,12 @@
     {
       id: 'preset-staccato',
       phrase: 'Not hard. Not violent. But insistent, irresistible',
-      rules: ['Staccato / Fragment Cadence'],
+      rules: ['Negation & Scaffolding'],
       conceptGroup: 'negation_cadence',
-      note: 'Punchy negating sentence fragments ("Not X. Not Y. But Z.")',
-      strikes: 1,
+      tier: 2,
+      source: 'preset',
+      note: 'Negation triplet scaffolding ("Not X. Not Y. But Z.") — state what IS directly.',
+      strikes: 2,
       tokens: ['not', 'hard', 'violent', 'but', 'insistent', 'irresistible'],
       pattern: 'negation_triplet',
       lastSeen: Date.now()
@@ -319,6 +337,7 @@
     mineScope: loadState('mineScope', 'folders'),
     winCols: loadState('winCols', 'auto'),
     activeTab: 'linter',
+    catcherTierFilter: 'all', // 'all' | '1' | '2' | '3'
     savedSystemText: '',
     savedGuidelinesText: '',
     detectedAgentLabel: '',
@@ -512,6 +531,48 @@
     try { if (syncChannel) syncChannel.postMessage(payload); } catch (e) {}
     renderPopout();
     extraSyncListeners.forEach(function (fn) { try { fn(); } catch (e) {} });
+  }
+
+  function getWatchlistTier(item) {
+    if (!item) return 3;
+    if (item.tier === 1 || item.tier === 2 || item.tier === 3) return item.tier;
+    if (item.source === 'miner' || item.source === 'promoted' || item.source === 'preset') return 2;
+    if ((item.id || '').indexOf('mined') === 0 || (item.id || '').indexOf('wl-sys-') === 0 || (item.id || '').indexOf('wl-term-') === 0) return 2;
+    if ((item.strikes || 1) >= 2) return 2;
+    return 3;
+  }
+
+  function getRuleTier(rule) {
+    if (!rule) return 2;
+    if (rule.docSource === 'guideline' || rule.origin === 'guideline' || rule.origin === 'system') return 1;
+    if (rule.tier === 1 || rule.tier === 2 || rule.tier === 3) return rule.tier;
+    return 2;
+  }
+
+  function getOffenceTier(off) {
+    if (!off) return 2;
+    if (off.tier === 1 || off.tier === 2 || off.tier === 3) return off.tier;
+    if (off.origin === 'guideline' || off.origin === 'system') return 1;
+    if (off.origin === 'watchlist') return 3;
+    return 2;
+  }
+
+  function tierMeta(tier) {
+    if (tier === 1) return { num: 1, short: '🔴 T1', label: 'T1: Guidelines', cls: 'tm-sl-tier-1' };
+    if (tier === 2) return { num: 2, short: '🟠 T2', label: 'T2: Frequent', cls: 'tm-sl-tier-2' };
+    return { num: 3, short: '🟡 T3', label: 'T3: Flagged', cls: 'tm-sl-tier-3' };
+  }
+
+  function setWatchlistItemTier(itemId, newTier) {
+    var target = state.watchlist.find(function (w) { return w && w.id === itemId; });
+    if (!target) return false;
+    target.tier = newTier;
+    if (newTier === 2) target.source = 'promoted';
+    invalidateScanCache();
+    saveAllState();
+    renderAllTargets(true);
+    updateToolbarBadge();
+    return true;
   }
 
   function isRuleEnabled(rule) {
@@ -770,6 +831,19 @@
     '.tm-sl-tag-guideline { padding: 2px 5px; border-radius: 5px; background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.48); color: #7dd3fc; font-size: 9.5px; font-weight: 700; }',
     '.tm-sl-tag-custom { padding: 2px 5px; border-radius: 5px; background: rgba(52, 211, 153, 0.18); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; font-size: 9.5px; font-weight: 700; }',
     '.tm-sl-tag-builtin { padding: 2px 5px; border-radius: 5px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4); color: #7dd3fc; font-size: 9.5px; font-weight: 600; }',
+
+    '.tm-sl-tier-1 { padding: 2px 6px; border-radius: 5px; background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(248, 113, 113, 0.55); color: #fca5a5; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-tier-2 { padding: 2px 6px; border-radius: 5px; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(251, 191, 36, 0.55); color: #fcd34d; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-tier-3 { padding: 2px 6px; border-radius: 5px; background: rgba(234, 179, 8, 0.16); border: 1px solid rgba(250, 204, 21, 0.48); color: #fef08a; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-item.tier-1 { border-left: 3px solid #f87171; }',
+    '.tm-sl-item.tier-2 { border-left: 3px solid #f59e0b; }',
+    '.tm-sl-item.tier-3 { border-left: 3px solid #eab308; }',
+    '.tm-sl-tier-bar { display: flex; align-items: center; gap: 4px; padding: 6px 10px; background: #141418; border-bottom: 1px solid rgba(255,255,255,0.1); flex-wrap: wrap; }',
+    '.tm-sl-tier-pill { padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14); background: #222227; color: #d4d4d8; font-size: 11px; font-weight: 600; cursor: pointer; }',
+    '.tm-sl-tier-pill:hover { background: #303038; color: #fff; }',
+    '.tm-sl-tier-pill.active { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.6); color: #bae6fd; }',
+    '.tm-sl-lab-btn { padding: 4px 9px; border-radius: 6px; border: 1px solid rgba(167, 139, 250, 0.55); background: rgba(139, 92, 246, 0.22); color: #ddd6fe; font-size: 11px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }',
+    '.tm-sl-lab-btn:hover { background: rgba(139, 92, 246, 0.36); color: #fff; }',
 
     '.tm-sl-item.origin-watchlist { border-left: 3px solid #f87171; }',
     '.tm-sl-item.origin-system { border-left: 3px solid #a78bfa; }',
@@ -1648,12 +1722,15 @@
 
       if (occs.length > 0) {
         var ruleLabel = ruleCats.join(' + ');
+        var wlTier = getWatchlistTier(item);
         rawResults.push({
           key: groupKey,
+          watchlistId: item.id,
           ruleId: ruleCats[0],
           category: ruleCats[0],
           origin: 'watchlist',
-          originLabel: 'Custom Watchlist',
+          tier: wlTier,
+          originLabel: wlTier === 2 ? 'T2: Frequent' : 'T3: Flagged',
           conceptGroup: item.conceptGroup || (detectStructuralPattern(item.phrase) === 'negation_triplet' ? 'negation_cadence' : ''),
           title: ruleLabel,
           snippet: item.phrase,
@@ -1748,15 +1825,17 @@
           var origin = rule.docSource === 'guideline'
             ? 'guideline'
             : (rule.origin || 'builtin');
-          var originLabel = rule.docSource === 'guideline'
-            ? 'Guidelines Doc'
-            : (origin === 'system' ? 'System Instruction' : (origin === 'custom' ? 'Custom Rule' : (rule.craftTag || rule.category || 'Craft Detector')));
+          var rTier = getRuleTier(rule);
+          var originLabel = rTier === 1
+            ? (rule.docSource === 'guideline' ? 'T1: Guidelines' : 'T1: System')
+            : (origin === 'custom' ? 'T2: Custom' : 'T2: Editorial Habit');
 
           rawResults.push({
             key: rule.id,
             ruleId: rule.id,
             category: rule.category || rule.name,
             origin: origin,
+            tier: rTier,
             originLabel: originLabel,
             conceptGroup: rule.conceptGroup || '',
             title: rule.name || rule.category,
@@ -1770,9 +1849,13 @@
       } catch (e) {}
     });
 
-    var priorityRank = { watchlist: 1, guideline: 2, system: 3, custom: 4, builtin: 5 };
+    /* Priority strictly follows the 3-Tier hierarchy: Tier 1 (Guidelines/System) > Tier 2 (Frequent/Editorial) > Tier 3 (Personal Flag) */
+    var originTieBreak = { guideline: 1, system: 2, custom: 3, watchlist: 4, builtin: 5 };
     rawResults.sort(function (a, b) {
-      return (priorityRank[a.origin] || 9) - (priorityRank[b.origin] || 9);
+      var ta = getOffenceTier(a);
+      var tb = getOffenceTier(b);
+      if (ta !== tb) return ta - tb;
+      return (originTieBreak[a.origin] || 9) - (originTieBreak[b.origin] || 9);
     });
 
     var mergedResults = [];
@@ -2112,6 +2195,8 @@ function stripExistingPatchFromPromptText(text) {
           id: 'wl-' + Date.now(),
           phrase: currentSelectionText.slice(0, 260),
           rules: chosen,
+          tier: 3,
+          source: 'not_this',
           note: noteInput.value.trim(),
           strikes: 1,
           tokens: tokenize(currentSelectionText),
@@ -2632,8 +2717,21 @@ function stripExistingPatchFromPromptText(text) {
 
     if (!offences.length) {
       body.appendChild(el(doc, 'div', {
+        style: { fontSize: '12px', color: '#a1a1aa', lineHeight: '1.5' },
+        text: 'Clean! No Tier 1, 2, or 3 offences caught in ' + (state.scanScope === 'latest' ? 'the latest response' : 'this thread') + '. Highlight any phrase and click "🚫 Not This" to log a Tier 3 flag, or open 🧪 Training Lab to manage rules & mine older threads.'
+      }));
+      return;
+    }
+
+    var filteredOffences = offences.filter(function (o) {
+      if (state.catcherTierFilter === 'all') return true;
+      return String(getOffenceTier(o)) === String(state.catcherTierFilter);
+    });
+
+    if (!filteredOffences.length) {
+      body.appendChild(el(doc, 'div', {
         style: { fontSize: '12px', color: '#a1a1aa' },
-        text: 'No style offences detected in ' + (state.scanScope === 'latest' ? 'the latest response' : 'this thread') + '. Highlight any phrase in an AI message and tap "🚫" or "Not This" to train violation examples or allowed non-examples.'
+        text: 'No offences in this Tier filter (' + offences.length + ' total in other tiers).'
       }));
       return;
     }
@@ -2641,7 +2739,7 @@ function stripExistingPatchFromPromptText(text) {
     var offGrid = el(doc, 'div');
     applyGridColumnsClass(offGrid, isWindow);
 
-    offences.forEach(function (off) {
+    filteredOffences.forEach(function (off) {
       var isCardMinimized = !!state.offenceCollapsedMap[off.key];
       var allOccs = off.occurrences || [{ uid: off.key + '::0', text: off.snippet, context: off.snippet, turnNumber: 1, totalTurns: 1, isLatestTurn: true, occurrenceIndex: 0 }];
       var showDupesForCard = showAllDuplicateTurnsGlobal || !!expandedEarlierDupesByGroup[off.key];
@@ -2677,7 +2775,9 @@ function stripExistingPatchFromPromptText(text) {
         }
       });
 
-      var rightBadges = [el(doc, 'span', { class: 'tm-sl-tag-' + (off.origin || 'builtin'), text: off.originLabel })];
+      var offTier = getOffenceTier(off);
+      var tMeta = tierMeta(offTier);
+      var rightBadges = [el(doc, 'span', { class: tMeta.cls, title: off.originLabel || tMeta.label, text: tMeta.short })];
       if (off.isDoubleOffence) {
         rightBadges.push(el(doc, 'span', { class: 'tm-sl-badge-double', text: off.doubleOffenceLabel }));
       }
@@ -2685,14 +2785,46 @@ function stripExistingPatchFromPromptText(text) {
         rightBadges.push(el(doc, 'span', { class: 'tm-sl-badge-emerald', title: 'Approved Non-Examples suppressing false positives', text: '✅ ' + allowedCount }));
       }
       if (!isCardMinimized) {
+        if (offTier === 3 && off.watchlistId) {
+          rightBadges.push(el(doc, 'button', {
+            type: 'button',
+            class: 'tm-sl-mode-btn',
+            style: { borderColor: 'rgba(245, 158, 11, 0.5)', color: '#fcd34d' },
+            text: '⬆️ T2',
+            title: 'Promote this recurring Tier 3 flag to Tier 2 (Frequent AI Habit)',
+            onclick: function (e) {
+              e.stopPropagation();
+              setWatchlistItemTier(off.watchlistId, 2);
+              if (window.TMCore) window.TMCore.showToast('🟠 Promoted to Tier 2: Frequent Habit', 2000);
+            }
+          }));
+        }
         rightBadges.push(el(doc, 'button', {
           type: 'button',
           class: 'tm-sl-mode-btn',
-          text: '📌 + Ex',
-          title: 'Add as Violation Example',
+          text: '📌 Flag T3',
+          title: 'Explicitly log this passage into Tier 3 (Personal Flags) for AI Distillation',
           onclick: function (e) {
             e.stopPropagation();
-            addViolationExampleToCategories([off.category || off.title], off.snippet, 'Auto-Detected Offence');
+            var snip = (off.snippet || '').trim();
+            addViolationExampleToCategories([off.category || off.title], snip, 'Catcher Flag (T3)');
+            if (snip && !findWatchlistMatch(snip)) {
+              state.watchlist.unshift({
+                id: 'wl-' + Date.now(),
+                phrase: snip.slice(0, 260),
+                rules: [off.category || off.title],
+                tier: 3,
+                source: 'catcher',
+                note: off.guidance || 'Flagged from Offence Catcher',
+                strikes: 1,
+                tokens: tokenize(snip),
+                pattern: detectStructuralPattern(snip),
+                lastSeen: Date.now()
+              });
+              saveAllState();
+              renderAllTargets(true);
+            }
+            if (window.TMCore) window.TMCore.showToast('🟡 Logged to Tier 3 Personal Flags', 2000);
           }
         }));
       }
@@ -3047,30 +3179,52 @@ function stripExistingPatchFromPromptText(text) {
       }));
     }
 
+    var labBtn = el(doc, 'button', {
+      type: 'button',
+      class: 'tm-sl-lab-btn',
+      title: 'Open the dedicated Guidelines Training Lab (Rulebook by Tier, Thread Miner, & AI Distillation)',
+      text: '🧪 Training Lab',
+      onclick: function (e) {
+        e.stopPropagation();
+        openTrainingLabModal('rulebook');
+      }
+    });
+
+    var headLeft = el(doc, 'div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } }, [
+      el(doc, 'span', { text: isWindow ? '🎯 Offence Catcher (Window)' : '🎯 Offence Catcher' }),
+      labBtn
+    ]);
+
     var head = el(doc, 'div', { class: 'tm-sl-dw-head' }, [
-      el(doc, 'span', { text: isWindow ? '🧹 Style Linter & Auto-Patcher (Full Window Sync)' : 'Style Linter & Auto-Patcher' }),
+      headLeft,
       controls
     ]);
 
-    var tabDefs = [{ id: 'linter', label: 'Offences' }];
-    Object.keys(registeredTabs).forEach(function (tId) {
-      var def = registeredTabs[tId];
-      tabDefs.push({
-        id: tId,
-        label: typeof def.getLabel === 'function' ? def.getLabel() : def.label
-      });
+    /* Clean single-row 3-Tier Filter Bar (zero overlapping filters!) */
+    var liveOffences = getCachedThreadScan(!!forceRescan);
+    var tCounts = { 1: 0, 2: 0, 3: 0 };
+    liveOffences.forEach(function (o) {
+      var tn = getOffenceTier(o);
+      tCounts[tn] = (tCounts[tn] || 0) + 1;
     });
 
-    if (!tabDefs.some(function (t) { return t.id === state.activeTab; })) {
-      state.activeTab = 'linter';
-    }
+    var tierDefs = [
+      { id: 'all', label: 'All (' + liveOffences.length + ')' },
+      { id: '1', label: '🔴 T1: Guidelines (' + tCounts[1] + ')' },
+      { id: '2', label: '🟠 T2: Frequent (' + tCounts[2] + ')' },
+      { id: '3', label: '🟡 T3: Flagged (' + tCounts[3] + ')' }
+    ];
 
-    var tabs = el(doc, 'div', { class: 'tm-sl-tabs' }, tabDefs.map(function (td) {
+    var tierBar = el(doc, 'div', { class: 'tm-sl-tier-bar' }, tierDefs.map(function (td) {
       return el(doc, 'button', {
         type: 'button',
-        class: 'tm-sl-tab' + (state.activeTab === td.id ? ' active' : ''),
+        class: 'tm-sl-tier-pill' + (String(state.catcherTierFilter) === td.id ? ' active' : ''),
         text: td.label,
-        onclick: function () { state.activeTab = td.id; renderAllTargets(); }
+        onclick: function () {
+          state.catcherTierFilter = td.id;
+          state.activeTab = 'linter';
+          renderAllTargets();
+        }
       });
     }));
 
@@ -3081,14 +3235,11 @@ function stripExistingPatchFromPromptText(text) {
     var shell = el(doc, 'div', {
       id: DRAWER_ID,
       class: isWindow ? 'window-root' : ('open' + (state.viewMode === 'sidebar' && window.innerWidth >= 700 ? ' sidebar-mode' : ''))
-    }, [head, tabs, subbar, body, foot]);
+    }, [head, tierBar, subbar, body, foot]);
     containerEl.appendChild(shell);
 
-    if (state.activeTab === 'linter') {
-      renderOffencesTab(doc, subbar, body, foot, isWindow, forceRescan);
-    } else if (registeredTabs[state.activeTab] && typeof registeredTabs[state.activeTab].render === 'function') {
-      registeredTabs[state.activeTab].render(doc, subbar, body, foot, isWindow, forceRescan);
-    }
+    state.activeTab = 'linter';
+    renderOffencesTab(doc, subbar, body, foot, isWindow, forceRescan);
 
     var nextBody = containerEl.querySelector('.tm-sl-dw-body');
     if (nextBody && savedScrollTop > 0) nextBody.scrollTop = savedScrollTop;
@@ -3593,12 +3744,37 @@ function stripExistingPatchFromPromptText(text) {
     openAuditPopoverForText(text, rect, true, container);
   }
 
-  /* --- Public Bridge API for Extension 2 (tm-style-studio-miner.js) --- */
+  function openTrainingLabModal(initialTab) {
+    if (window.TMTrainingLab && typeof window.TMTrainingLab.open === 'function') {
+      window.TMTrainingLab.open(initialTab || 'rulebook');
+      return;
+    }
+    if (window.TMCore && typeof window.TMCore.ensureStyleStudioLoaded === 'function') {
+      if (window.TMCore.showToast) window.TMCore.showToast('⏳ Opening Guidelines Training Lab...', 1600);
+      window.TMCore.ensureStyleStudioLoaded().then(function () {
+        if (window.TMTrainingLab && typeof window.TMTrainingLab.open === 'function') {
+          window.TMTrainingLab.open(initialTab || 'rulebook');
+        } else {
+          if (window.TMCore.showToast) window.TMCore.showToast('Enable Style Studio / Training Lab in 🧩 Hub first.', 3000);
+        }
+      }).catch(function (err) {
+        if (window.TMCore.showToast) window.TMCore.showToast('Could not load Training Lab: ' + err.message, 3200);
+      });
+    }
+  }
+
+  /* --- Public Bridge API for Extension 2 (tm-style-studio.js / Guidelines Training Lab) --- */
   var engine = {
-    version: 'v21.2',
+    version: 'v23.0',
     KEYS: KEYS,
     BUILTIN_RULES: BUILTIN_RULES,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES,
+    EDITORIAL_PRINCIPLES: EDITORIAL_PRINCIPLES,
+    getWatchlistTier: getWatchlistTier,
+    getRuleTier: getRuleTier,
+    getOffenceTier: getOffenceTier,
+    setWatchlistItemTier: setWatchlistItemTier,
+    openTrainingLab: openTrainingLabModal,
     state: state,
     el: el,
     sharedCSS: sharedCSS,

@@ -873,10 +873,166 @@
     return { setEnabled: setEnabled };
   })();
 
-  /* Wire all 3 sub-modules into TMCore live toggles */
+  /* =====================================================================
+     SUB-MODULE 4: SMOOTH TOP / LATEST THREAD JUMP ARROWS (↑ / ↓)
+     ===================================================================== */
+  var ScrollJumpNav = (function () {
+    var STYLE_ID = 'tm-jump-nav-style';
+    var WRAP_ID = 'tm-jump-nav-wrap';
+    var boundScroller = null;
+    var scrollHandler = null;
+
+    var jumpCSS = [
+      '#' + WRAP_ID + ' {',
+      '  position: fixed;',
+      '  right: 16px;',
+      '  bottom: 118px;',
+      '  z-index: 9420;',
+      '  display: none;',
+      '  flex-direction: column;',
+      '  gap: 6px;',
+      '  padding: 4px;',
+      '  border-radius: 999px;',
+      '  background: rgba(20, 20, 24, 0.78);',
+      '  border: 1px solid rgba(255, 255, 255, 0.16);',
+      '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);',
+      '  backdrop-filter: blur(6px);',
+      '  transition: opacity 0.16s, right 0.2s;',
+      '}',
+      '#' + WRAP_ID + '.visible { display: flex; }',
+      'body.tm-linter-sidebar-open #' + WRAP_ID + ' { right: calc(var(--tm-sl-sidebar-w, 460px) + 16px); }',
+      'body.tm-sidedock-open #' + WRAP_ID + ' { right: calc(var(--tm-sidedock-w, 420px) + 16px); }',
+      'body.tm-split-host-active #' + WRAP_ID + ' { display: none !important; }',
+      '.tm-jump-btn {',
+      '  width: 32px;',
+      '  height: 32px;',
+      '  border-radius: 50%;',
+      '  border: 1px solid rgba(255, 255, 255, 0.14);',
+      '  background: rgba(39, 39, 42, 0.9);',
+      '  color: #e4e4e7;',
+      '  font-size: 15px;',
+      '  font-weight: 700;',
+      '  line-height: 1;',
+      '  cursor: pointer;',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  justify-content: center;',
+      '  transition: background-color 0.14s, color 0.14s, opacity 0.14s, border-color 0.14s;',
+      '}',
+      '.tm-jump-btn:hover:not(:disabled) { background: rgba(56, 189, 248, 0.28); border-color: rgba(56, 189, 248, 0.65); color: #fff; }',
+      '.tm-jump-btn:disabled { opacity: 0.26; cursor: default; }',
+      '@media (max-width: 639px) {',
+      '  #' + WRAP_ID + ' { right: 8px; bottom: 104px; padding: 3px; opacity: 0.84; }',
+      '  .tm-jump-btn { width: 28px; height: 28px; font-size: 13px; }',
+      '}'
+    ].join('\n');
+
+    function ensureJumpStyle() {
+      if (!document.head || document.getElementById(STYLE_ID)) return;
+      var s = document.createElement('style');
+      s.id = STYLE_ID;
+      s.textContent = jumpCSS;
+      markUI(s);
+      document.head.appendChild(s);
+    }
+
+    function getChatScroller() {
+      var mid = document.querySelector('[data-element-id="chat-space-middle-part"]');
+      if (mid && mid.scrollHeight > mid.clientHeight + 60) return mid;
+      var bg = document.querySelector('[data-element-id="chat-space-background"]') || document.querySelector('main');
+      if (bg && bg.scrollHeight > bg.clientHeight + 60) return bg;
+      return mid || document.scrollingElement || document.documentElement;
+    }
+
+    function ensureJumpWrap() {
+      if (!document.body) return null;
+      if (Core && Core.isSplitChild) return null;
+      var wrap = document.getElementById(WRAP_ID);
+      if (!wrap) {
+        ensureJumpStyle();
+        wrap = document.createElement('div');
+        wrap.id = WRAP_ID;
+        markUI(wrap);
+
+        var topBtn = document.createElement('button');
+        topBtn.type = 'button';
+        topBtn.className = 'tm-jump-btn';
+        topBtn.id = 'tm-jump-top-btn';
+        topBtn.title = 'Jump to Top of Thread';
+        topBtn.setAttribute('aria-label', 'Jump to Top of Thread');
+        topBtn.textContent = '↑';
+        topBtn.onclick = function (e) {
+          e.stopPropagation();
+          var sc = getChatScroller();
+          if (sc && typeof sc.scrollTo === 'function') sc.scrollTo({ top: 0, behavior: 'smooth' });
+          else if (sc) sc.scrollTop = 0;
+        };
+
+        var botBtn = document.createElement('button');
+        botBtn.type = 'button';
+        botBtn.className = 'tm-jump-btn';
+        botBtn.id = 'tm-jump-bottom-btn';
+        botBtn.title = 'Jump to Latest Message';
+        botBtn.setAttribute('aria-label', 'Jump to Latest Message');
+        botBtn.textContent = '↓';
+        botBtn.onclick = function (e) {
+          e.stopPropagation();
+          var sc = getChatScroller();
+          if (sc && typeof sc.scrollTo === 'function') sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+          else if (sc) sc.scrollTop = sc.scrollHeight;
+        };
+
+        wrap.appendChild(topBtn);
+        wrap.appendChild(botBtn);
+        document.body.appendChild(wrap);
+      }
+      return wrap;
+    }
+
+    function updateJumpState() {
+      if (Core && Core.isSplitChild) return;
+      var wrap = ensureJumpWrap();
+      if (!wrap) return;
+
+      var onChat = !Core || typeof Core.isChatPageVisible !== 'function' || Core.isChatPageVisible();
+      var sc = getChatScroller();
+      var canScroll = !!(onChat && sc && (sc.scrollHeight - sc.clientHeight > 140));
+      wrap.classList.toggle('visible', canScroll);
+      if (!canScroll) return;
+
+      if (sc !== boundScroller) {
+        if (boundScroller && scrollHandler) {
+          try { boundScroller.removeEventListener('scroll', scrollHandler); } catch (e) {}
+        }
+        boundScroller = sc;
+        scrollHandler = function () { updateJumpState(); };
+        try { boundScroller.addEventListener('scroll', scrollHandler, { passive: true }); } catch (e) {}
+      }
+
+      var topBtn = document.getElementById('tm-jump-top-btn');
+      var botBtn = document.getElementById('tm-jump-bottom-btn');
+      if (topBtn) topBtn.disabled = sc.scrollTop < 100;
+      if (botBtn) botBtn.disabled = (sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 100;
+    }
+
+    function init() {
+      if (Core && Core.isSplitChild) return;
+      updateJumpState();
+      if (Core) {
+        Core.onDomChange('tm-scroll-jump-nav', updateJumpState, { debounce: 300, pauseDuringStream: true });
+        Core.onChatChange('tm-scroll-jump-nav', function () { setTimeout(updateJumpState, 220); });
+      }
+      window.addEventListener('resize', updateJumpState);
+    }
+
+    return { init: init };
+  })();
+
+  /* Wire all sub-modules into TMCore live toggles */
   Typography.setEnabled(isFeatureOn('typography'));
   Chapters.setEnabled(isFeatureOn('chapters'));
   TurnFolder.setEnabled(isFeatureOn('turnFolder'));
+  ScrollJumpNav.init();
 
   if (Core) {
     Core.onFeatureToggle('typography', Typography.setEnabled);
