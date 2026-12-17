@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.1.0';
+  var VERSION = '2.1.1';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -166,8 +166,8 @@
       id: 'pageCompare',
       file: 'modules/tm-page-compare.js',
       bundle: 'pageCompare',
-      label: 'Page Compare & Hide (2/3 Cols)',
-      desc: 'Side-by-side page compare, diff & hide (loads on demand)',
+      label: 'Inline Page Compare & Delete',
+      desc: 'Inline 2/3-col compare, diff & guarded single-page delete',
       instant: true,
       lazy: true,
       desktopDefault: true,
@@ -293,7 +293,7 @@
       customBaseUrl: '',
       testBaseUrl: '',
       customModuleUrls: {},
-      experimentalDeletePage: false
+      experimentalDeletePage: true
     };
     if (!saved) return def;
     def.desktop = Object.assign(def.desktop, saved.desktop || {});
@@ -310,7 +310,14 @@
     def.customBaseUrl = typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : '';
     def.testBaseUrl = typeof saved.testBaseUrl === 'string' ? saved.testBaseUrl : '';
     def.customModuleUrls = (saved.customModuleUrls && typeof saved.customModuleUrls === 'object') ? saved.customModuleUrls : {};
-    def.experimentalDeletePage = !!saved.experimentalDeletePage;
+    if (!saved._v211EnableTestDelete) {
+      def.experimentalDeletePage = true;
+      def._v211EnableTestDelete = true;
+      saveJson(CFG_KEY, def);
+    } else {
+      def.experimentalDeletePage = !!saved.experimentalDeletePage;
+      def._v211EnableTestDelete = true;
+    }
     return def;
   }
 
@@ -335,7 +342,7 @@
       '[data-tm-ui="1"], #' + DOCK_ID + ', #' + PANEL_ID + ', #' + TOAST_ID +
       ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal' +
       ', #tm-ext-sidedock-ref-panel, #tm-ext-chapters-panel, #tm-ext-reader-panel' +
-      ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text'
+      ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text, .tm-pc-inline-wrap'
     );
   }
 
@@ -343,6 +350,7 @@
     '[data-tm-ui="1"]',
     '.tm-pml-v7-row',
     '.tm-pml-v7-picker',
+    '.tm-pc-inline-wrap',
     '.tm-tf-header-strip',
     '[data-tm-fold-header]',
     '[class*="tm-bp-patched-pill"]',
@@ -1439,6 +1447,22 @@
     expRow.appendChild(expInfo);
     expRow.appendChild(expSw);
     details.appendChild(expRow);
+
+    if (localStorage.getItem('tm_pc_last_delete_backup_v1')) {
+      var undoDelBtn = document.createElement('button');
+      undoDelBtn.type = 'button';
+      undoDelBtn.className = 'tm-hub-preset-btn';
+      undoDelBtn.style.cssText = 'width:100%;margin-top:4px;border-color:rgba(251,191,36,0.45);color:#fde68a;';
+      undoDelBtn.textContent = '↩️ Undo Last Page Delete (Restore Backup)';
+      undoDelBtn.onclick = function () {
+        loadBundle('pageCompare').then(function () {
+          if (window.TMPageCompare && typeof window.TMPageCompare.restoreLastDeleteBackup === 'function') {
+            window.TMPageCompare.restoreLastDeleteBackup();
+          }
+        }).catch(function () {});
+      };
+      details.appendChild(undoDelBtn);
+    }
 
     body.appendChild(details);
     panel.appendChild(body);

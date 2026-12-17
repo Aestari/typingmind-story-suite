@@ -337,9 +337,8 @@
       }
 
       var showPageTools = pInfo.isPaged && Core && Core.isEnabled('pageCompare');
-      var isPgHidden = showPageTools && Core.isPageHidden(turnIdx, pInfo.page);
       var showExpDel = showPageTools && Core.isExperimentalDeleteEnabled();
-      var sig = '🤖 ' + text + '|' + (showPageTools ? '1' : '0') + '|' + (isPgHidden ? 'H' : 'V') + '|' + (showExpDel ? 'D' : 'N');
+      var sig = '🤖 ' + text + '|' + (showPageTools ? '1' : '0') + '|' + (showExpDel ? 'D' : 'N');
 
       var pill = row.querySelector('.tm-pml-v7-pill');
       var hasPicker = !!row.querySelector('.tm-pml-v7-picker');
@@ -373,7 +372,7 @@
           var cmpBtn = document.createElement('button');
           cmpBtn.type = 'button';
           cmpBtn.className = 'tm-pml-v7-btn compare';
-          cmpBtn.title = 'Compare all pages of Turn #' + turnIdx + ' side by side (2 or 3 columns + Diff)';
+          cmpBtn.title = 'Toggle inline 2/3-column side-by-side comparison for Turn #' + turnIdx;
           cmpBtn.textContent = '⫴ Compare';
           cmpBtn.onclick = function (e) {
             e.stopPropagation();
@@ -381,25 +380,12 @@
           };
           row.appendChild(cmpBtn);
 
-          var hideBtn = document.createElement('button');
-          hideBtn.type = 'button';
-          hideBtn.className = 'tm-pml-v7-btn hide-pg' + (isPgHidden ? ' is-hidden' : '');
-          hideBtn.title = isPgHidden
-            ? 'Unhide Page ' + pInfo.page + ' so it shows in Compare & Word Export'
-            : 'Hide Page ' + pInfo.page + ' from Compare & Word Export (Cloud-Sync safe)';
-          hideBtn.textContent = isPgHidden ? '🙈 Hidden' : '🙈 Hide';
-          hideBtn.onclick = function (e) {
-            e.stopPropagation();
-            Core.togglePageHidden(turnIdx, pInfo.page);
-          };
-          row.appendChild(hideBtn);
-
           if (showExpDel) {
             var delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.className = 'tm-pml-v7-btn del-pg';
-            delBtn.title = 'Experimental: Delete Page ' + pInfo.page + '/' + pInfo.total + ' (prompt + paired answer, requires confirmation)';
-            delBtn.textContent = '🗑️';
+            delBtn.title = 'Delete Page ' + pInfo.page + '/' + pInfo.total + ' (prompt + paired answer, requires confirmation)';
+            delBtn.textContent = '🗑️ Delete Page';
             delBtn.onclick = function (e) {
               e.stopPropagation();
               Core.deletePageWithConfirm(turnIdx, pInfo.page, blockEl);
