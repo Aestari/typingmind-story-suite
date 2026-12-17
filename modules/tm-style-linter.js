@@ -728,7 +728,7 @@
     '#' + MOBILE_PEEK_BTN_ID + ' { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; display: none; }',
     '#' + MOBILE_PEEK_BTN_ID + '.active { background: rgba(56, 189, 248, 0.24); border-color: #38bdf8; color: #e0f2fe; }',
 
-    '#' + POPOVER_ID + ' { position: fixed; z-index: 9999; display: none; flex-direction: column; gap: 8px; background: #18181b; border: 1px solid rgba(255,255,255,0.24); border-radius: 10px; padding: 10px 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.72); color: #e4e4e7; font-family: inherit; font-size: 12px; width: 640px; min-width: 420px; min-height: 52px; max-width: calc(100vw - 24px); max-height: calc(100vh - 72px); box-sizing: border-box; resize: both; overflow: auto; }',
+    '#' + POPOVER_ID + ' { position: fixed; z-index: 10025; display: none; flex-direction: column; gap: 8px; background: #18181b; border: 1px solid rgba(255,255,255,0.24); border-radius: 10px; padding: 10px 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.72); color: #e4e4e7; font-family: inherit; font-size: 12px; width: 640px; min-width: 420px; min-height: 52px; max-width: calc(100vw - 24px); max-height: calc(100vh - 72px); box-sizing: border-box; resize: both; overflow: auto; }',
     '#' + POPOVER_ID + '.mobile-sheet { left: 0 !important; right: 0 !important; bottom: 0 !important; top: auto !important; width: 100vw !important; min-width: 100vw !important; max-width: 100vw !important; height: 52vh; max-height: 78vh; resize: none; border-radius: 14px 14px 0 0; border-left: none; border-right: none; border-bottom: none; border-top: 1px solid rgba(255,255,255,0.25); padding: 10px 12px 14px 12px; box-shadow: 0 -10px 30px rgba(0,0,0,0.75); }',
 
     '.tm-sl-pop-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }',
@@ -3713,7 +3713,11 @@ function stripExistingPatchFromPromptText(text) {
   });
 
   document.addEventListener('mouseup', function (e) {
-    if (e.target && e.target.closest && e.target.closest('#' + POPOVER_ID + ', #' + DRAWER_ID + ', [data-tm-ui="1"]')) return;
+    if (e.target && e.target.closest) {
+      if (e.target.closest('#' + POPOVER_ID + ', #' + DRAWER_ID)) return;
+      /* Allow text selection inside Page Compare columns (.tm-pc-col-body) to open the Style Linter popover */
+      if (!e.target.closest('.tm-pc-col-body') && e.target.closest('[data-tm-ui="1"]')) return;
+    }
     setTimeout(function () { handleSelectionChange(e); }, 40);
   }, true);
 

@@ -1597,6 +1597,10 @@
             }
           }
 
+          var isHiddenPg = !!(window.TMCore && typeof window.TMCore.isPageHidden === 'function' && window.TMCore.isPageHidden(idx + 1, activePage.pageNumber));
+          if (isHiddenPg && !turn.userLocked) {
+            activePage.included = false;
+          }
           var pageModel = (window.TMCore && typeof window.TMCore.getModelForTurn === 'function')
             ? window.TMCore.getModelForTurn(idx + 1, activePage.pageNumber)
             : '';
@@ -1607,6 +1611,9 @@
               title: 'Model recorded by Page Model Ledger (shown for selection only; never exported into .docx)',
               text: '🤖 ' + pageModel.replace(/^[^:]+:\s*/, '').slice(0, 26)
             }));
+          }
+          if (isHiddenPg) {
+            headerLeft.push(el('span', { className: 'tm-dx-skipped-badge', text: '🙈 Hidden Page (Skipped)' }));
           }
 
           if (turn.branchSourceBadge) {

@@ -112,6 +112,10 @@
     '.tm-pml-v7-pill.paged { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; }',
     '.tm-pml-v7-btn { padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(129, 140, 248, 0.42); background: #27272a; color: #c7d2fe; font-size: 10px; font-weight: 600; cursor: pointer; }',
     '.tm-pml-v7-btn:hover { background: #3f3f46; color: #fff; }',
+    '.tm-pml-v7-btn.compare { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }',
+    '.tm-pml-v7-btn.hide-pg { border-color: rgba(161, 161, 170, 0.35); color: #d4d4d8; }',
+    '.tm-pml-v7-btn.hide-pg.is-hidden { border-color: rgba(251, 191, 36, 0.55); background: rgba(245, 158, 11, 0.16); color: #fcd34d; }',
+    '.tm-pml-v7-btn.del-pg { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }',
     '.tm-pml-v7-picker { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #18181b; border: 1px solid rgba(129, 140, 248, 0.55); }',
     '.tm-pml-v7-select, .tm-pml-v7-input { background: #111113; color: #e4e4e7; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; font-family: inherit; max-width: 240px; }'
   ].join('\n');
@@ -332,9 +336,14 @@
         }
       }
 
+      var showPageTools = pInfo.isPaged && Core && Core.isEnabled('pageCompare');
+      var isPgHidden = showPageTools && Core.isPageHidden(turnIdx, pInfo.page);
+      var showExpDel = showPageTools && Core.isExperimentalDeleteEnabled();
+      var sig = '🤖 ' + text + '|' + (showPageTools ? '1' : '0') + '|' + (isPgHidden ? 'H' : 'V') + '|' + (showExpDel ? 'D' : 'N');
+
       var pill = row.querySelector('.tm-pml-v7-pill');
       var hasPicker = !!row.querySelector('.tm-pml-v7-picker');
-      if (pill && pill.textContent === ('🤖 ' + text) && pill.dataset.slotId === slotId && hasPicker === wantPicker) {
+      if (pill && pill.dataset.renderSig === sig && pill.dataset.slotId === slotId && hasPicker === wantPicker) {
         return;
       }
 
@@ -342,6 +351,7 @@
       pill = document.createElement('span');
       pill.className = 'tm-pml-v7-pill' + (isUnknown ? ' unknown' : (pInfo.isPaged ? ' paged' : ''));
       pill.dataset.slotId = slotId;
+      pill.dataset.renderSig = sig;
       pill.textContent = '🤖 ' + text;
       row.appendChild(pill);
 
@@ -358,6 +368,45 @@
           render();
         };
         row.appendChild(setBtn);
+
+        if (showPageTools) {
+          var cmpBtn = document.createElement('button');
+          cmpBtn.type = 'button';
+          cmpBtn.className = 'tm-pml-v7-btn compare';
+          cmpBtn.title = 'Compare all pages of Turn #' + turnIdx + ' side by side (2 or 3 columns + Diff)';
+          cmpBtn.textContent = '⫴ Compare';
+          cmpBtn.onclick = function (e) {
+            e.stopPropagation();
+            Core.openPageCompare(turnIdx, blockEl);
+          };
+          row.appendChild(cmpBtn);
+
+          var hideBtn = document.createElement('button');
+          hideBtn.type = 'button';
+          hideBtn.className = 'tm-pml-v7-btn hide-pg' + (isPgHidden ? ' is-hidden' : '');
+          hideBtn.title = isPgHidden
+            ? 'Unhide Page ' + pInfo.page + ' so it shows in Compare & Word Export'
+            : 'Hide Page ' + pInfo.page + ' from Compare & Word Export (Cloud-Sync safe)';
+          hideBtn.textContent = isPgHidden ? '🙈 Hidden' : '🙈 Hide';
+          hideBtn.onclick = function (e) {
+            e.stopPropagation();
+            Core.togglePageHidden(turnIdx, pInfo.page);
+          };
+          row.appendChild(hideBtn);
+
+          if (showExpDel) {
+            var delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'tm-pml-v7-btn del-pg';
+            delBtn.title = 'Experimental: Delete Page ' + pInfo.page + '/' + pInfo.total + ' (prompt + paired answer, requires confirmation)';
+            delBtn.textContent = '🗑️';
+            delBtn.onclick = function (e) {
+              e.stopPropagation();
+              Core.deletePageWithConfirm(turnIdx, pInfo.page, blockEl);
+            };
+            row.appendChild(delBtn);
+          }
+        }
       }
     });
   }

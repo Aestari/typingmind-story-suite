@@ -14,9 +14,10 @@
     return;
   }
 
-  var VERSION = '2.0.4';
+  var VERSION = '2.1.0';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
+  var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
   var COMPOSER_DOCK_ID = 'tm-core-composer-dock';
@@ -160,6 +161,17 @@
       lazy: true,
       desktopDefault: true,
       mobileDefault: false
+    },
+    {
+      id: 'pageCompare',
+      file: 'modules/tm-page-compare.js',
+      bundle: 'pageCompare',
+      label: 'Page Compare & Hide (2/3 Cols)',
+      desc: 'Side-by-side page compare, diff & hide (loads on demand)',
+      instant: true,
+      lazy: true,
+      desktopDefault: true,
+      mobileDefault: true
     }
   ];
 
@@ -176,7 +188,8 @@
         styleLinter: false,
         styleStudio: false,
         branchPatcher: false,
-        docxExporter: true
+        docxExporter: true,
+        pageCompare: true
       }
     },
     polishing: {
@@ -191,7 +204,8 @@
         styleLinter: true,
         styleStudio: true,
         branchPatcher: true,
-        docxExporter: true
+        docxExporter: true,
+        pageCompare: true
       }
     },
     reading: {
@@ -207,7 +221,8 @@
         styleLinter: false,
         styleStudio: false,
         branchPatcher: false,
-        docxExporter: true
+        docxExporter: true,
+        pageCompare: false
       }
     },
     safe: {
@@ -222,7 +237,8 @@
         styleLinter: false,
         styleStudio: false,
         branchPatcher: false,
-        docxExporter: false
+        docxExporter: false,
+        pageCompare: false
       }
     },
     all: {
@@ -237,7 +253,8 @@
         styleLinter: true,
         styleStudio: true,
         branchPatcher: true,
-        docxExporter: true
+        docxExporter: true,
+        pageCompare: true
       }
     }
   };
@@ -275,7 +292,8 @@
       channel: 'stable',
       customBaseUrl: '',
       testBaseUrl: '',
-      customModuleUrls: {}
+      customModuleUrls: {},
+      experimentalDeletePage: false
     };
     if (!saved) return def;
     def.desktop = Object.assign(def.desktop, saved.desktop || {});
@@ -292,6 +310,7 @@
     def.customBaseUrl = typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : '';
     def.testBaseUrl = typeof saved.testBaseUrl === 'string' ? saved.testBaseUrl : '';
     def.customModuleUrls = (saved.customModuleUrls && typeof saved.customModuleUrls === 'object') ? saved.customModuleUrls : {};
+    def.experimentalDeletePage = !!saved.experimentalDeletePage;
     return def;
   }
 
@@ -314,7 +333,7 @@
     if (!el || !el.closest) return false;
     return !!el.closest(
       '[data-tm-ui="1"], #' + DOCK_ID + ', #' + PANEL_ID + ', #' + TOAST_ID +
-      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal' +
+      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal' +
       ', #tm-ext-sidedock-ref-panel, #tm-ext-chapters-panel, #tm-ext-reader-panel' +
       ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text'
     );
@@ -766,8 +785,14 @@
         });
       }
       if (featureId === 'docxExporter') syncLazyDocxButton();
+      if (featureId === 'pageCompare' && window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+        window.TMPageModelLedger.refresh();
+      }
     } else {
       if (featureId === 'docxExporter') syncLazyDocxButton();
+      if (featureId === 'pageCompare' && window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+        window.TMPageModelLedger.refresh();
+      }
       if (!meta.instant && bundleLoadState[meta.bundle] && bundleLoadState[meta.bundle].status === 'loaded') {
         needsReload = true;
       }
@@ -1385,6 +1410,36 @@
     };
     details.appendChild(testUrlInput);
 
+    /* Experimental Single-Page Delete Toggle (Opt-In for Cloud Sync safety) */
+    var expRow = document.createElement('div');
+    expRow.className = 'tm-hub-row';
+    expRow.style.cssText = 'margin-top:6px;border-color:rgba(248,113,113,0.3);';
+    var expInfo = document.createElement('div');
+    expInfo.className = 'tm-hub-row-info';
+    expInfo.innerHTML =
+      '<div class="tm-hub-row-title"><span>🧪 Experimental: Single-Page Delete (🗑️)</span></div>' +
+      '<div class="tm-hub-row-desc">Adds a guarded 🗑️ button next to multi-page turns. Test on a throwaway chat first with Cloud Sync.</div>';
+    var expSw = document.createElement('label');
+    expSw.className = 'tm-hub-switch';
+    var expCb = document.createElement('input');
+    expCb.type = 'checkbox';
+    expCb.checked = !!config.experimentalDeletePage;
+    expCb.onchange = function () {
+      config.experimentalDeletePage = expCb.checked;
+      saveConfig();
+      if (window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+        window.TMPageModelLedger.refresh();
+      }
+      renderHubPanel();
+    };
+    var expSl = document.createElement('span');
+    expSl.className = 'tm-hub-slider';
+    expSw.appendChild(expCb);
+    expSw.appendChild(expSl);
+    expRow.appendChild(expInfo);
+    expRow.appendChild(expSw);
+    details.appendChild(expRow);
+
     body.appendChild(details);
     panel.appendChild(body);
   }
@@ -1456,6 +1511,63 @@
         return window.TMPageModelLedger.getModelForTurn(turnNumber, pageNum);
       }
       return '';
+    },
+    /* Cloud-Sync-Safe Hidden Pages Helpers */
+    isPageHidden: function (turnIdx, pageNum) {
+      var map = loadJson(HIDDEN_PAGES_KEY, {});
+      var ck = getChatKey();
+      return !!(map[ck] && map[ck][String(turnIdx)] && map[ck][String(turnIdx)][String(pageNum)]);
+    },
+    togglePageHidden: function (turnIdx, pageNum) {
+      var map = loadJson(HIDDEN_PAGES_KEY, {});
+      var ck = getChatKey();
+      if (!map[ck]) map[ck] = {};
+      if (!map[ck][String(turnIdx)]) map[ck][String(turnIdx)] = {};
+      var next = !map[ck][String(turnIdx)][String(pageNum)];
+      if (next) map[ck][String(turnIdx)][String(pageNum)] = true;
+      else delete map[ck][String(turnIdx)][String(pageNum)];
+      saveJson(HIDDEN_PAGES_KEY, map);
+      showToast(next ? ('🙈 Hidden Page ' + pageNum + ' from Compare & Word Export') : ('👁️ Unhid Page ' + pageNum), 2200);
+      if (window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+        window.TMPageModelLedger.refresh();
+      }
+      return next;
+    },
+    isExperimentalDeleteEnabled: function () {
+      return !!config.experimentalDeletePage;
+    },
+    /* Lazy-load & open 2/3-Column Page Compare */
+    openPageCompare: function (turnIdx, blockEl) {
+      if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
+        window.TMPageCompare.open(turnIdx, blockEl);
+        return;
+      }
+      showToast('⏳ Loading Page Compare...', 1800);
+      loadBundle('pageCompare').then(function () {
+        if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
+          window.TMPageCompare.open(turnIdx, blockEl);
+        }
+      }).catch(function (err) {
+        showToast('Could not load Page Compare: ' + err.message, 3500);
+      });
+    },
+    /* Lazy-load & trigger guarded Experimental Single-Page Delete */
+    deletePageWithConfirm: function (turnIdx, pageNum, blockEl) {
+      if (!config.experimentalDeletePage) {
+        showToast('Enable Experimental Single-Page Delete inside 🧩 Hub → Settings first.', 3000);
+        return;
+      }
+      if (window.TMPageCompare && typeof window.TMPageCompare.confirmAndDeletePage === 'function') {
+        window.TMPageCompare.confirmAndDeletePage(turnIdx, pageNum, blockEl);
+        return;
+      }
+      loadBundle('pageCompare').then(function () {
+        if (window.TMPageCompare && typeof window.TMPageCompare.confirmAndDeletePage === 'function') {
+          window.TMPageCompare.confirmAndDeletePage(turnIdx, pageNum, blockEl);
+        }
+      }).catch(function (err) {
+        showToast('Could not load Page Delete helper: ' + err.message, 3500);
+      });
     }
   };
 
