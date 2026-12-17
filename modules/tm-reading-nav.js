@@ -1,0 +1,886 @@
+(function () {
+  'use strict';
+
+  if (
+    window.location.search.indexOf('tm_safe=1') !== -1 ||
+    localStorage.getItem('tm_ext_disable') === '1'
+  ) {
+    return;
+  }
+
+  var Core = window.TMCore;
+  function markUI(el) { return Core ? Core.markUI(el) : el; }
+  function isFeatureOn(id) { return Core ? Core.isEnabled(id) : true; }
+  function getChatKey() {
+    if (Core) return Core.getChatKey();
+    var h = (window.location.hash || '').replace(/^#/, '');
+    var p = window.location.pathname || '';
+    return (h || p || 'default-chat').slice(0, 120) || 'default-chat';
+  }
+  function getCleanText(node) {
+    if (Core) return Core.getCleanText(node);
+    return (node && node.textContent ? node.textContent : '').trim();
+  }
+  function isPatchText(txt) {
+    if (Core) return Core.isPatchPromptText(txt);
+    var t = (txt || '').trim();
+    return /^(?:Surgical Line-Patch Request|Fuzzy Context Revision|Style Auto-Patch Instructions|Style Constraints for Next Continuation|Strict Rewrite \/ Cut:|Revise ONLY|Patch this passage)/i.test(t);
+  }
+
+  /* =====================================================================
+     SUB-MODULE 1: READER TYPOGRAPHY (Zero background full-page text scans)
+     ===================================================================== */
+  var Typography = (function () {
+    var STORAGE_KEY = 'tm_reader_typography_v2';
+    var STYLE_ID = 'tm-ext-reader-style';
+    var DYNAMIC_STYLE_ID = 'tm-ext-reader-vars';
+    var MENU_ROW_ID = 'tm-ext-reader-menu-row';
+    var PANEL_ID = 'tm-ext-reader-panel';
+
+    var DEFAULTS = {
+      enabled: true,
+      maxWidth: 960,
+      fullWidth: true,
+      sideMargin: 24,
+      fontSize: 16,
+      lineHeight: 1.65,
+      paraSpacing: 1.0,
+      letterSpacing: 0,
+      fontFamily: 'inherit'
+    };
+
+    var settings = (function () {
+      try {
+        return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+      } catch (e) {
+        return Object.assign({}, DEFAULTS);
+      }
+    })();
+
+    var active = false;
+
+    function saveSettings() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (e) {}
+    }
+
+    var uiCSS = [
+      '#' + MENU_ROW_ID + ' { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 14px; font-size: 14px; color: #f4f4f5; background: transparent; border: none; border-top: 1px solid rgba(255,255,255,0.12); cursor: pointer; text-align: left; box-sizing: border-box; }',
+      '#' + MENU_ROW_ID + ':hover, #' + MENU_ROW_ID + ':active { background: rgba(255,255,255,0.08); }',
+      '#' + PANEL_ID + ' { position: fixed; top: 54px; right: 24px; width: 310px; max-height: 78vh; overflow-y: auto; background: #18181b; border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.75); z-index: 10002; padding: 14px; display: none; flex-direction: column; gap: 11px; color: #f4f4f5; font-size: 12px; }',
+      '#' + PANEL_ID + '.open { display: flex; }',
+      '.tm-rd-row { display: flex; flex-direction: column; gap: 4px; }',
+      '.tm-rd-head { display: flex; justify-content: space-between; align-items: center; color: #d4d4d8; font-weight: 500; }',
+      '.tm-rd-val { color: #38bdf8; font-variant-numeric: tabular-nums; font-weight: 600; }',
+      '.tm-rd-slider { width: 100%; accent-color: #38bdf8; cursor: pointer; }',
+      '.tm-rd-select { width: 100%; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: #27272a; color: #f4f4f5; font-size: 12px; }',
+      '.tm-rd-actions { display: flex; justify-content: space-between; align-items: center; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.12); }',
+      '.tm-rd-reset { padding: 4px 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.2); background: #27272a; color: #e4e4e7; cursor: pointer; font-size: 11px; }',
+      '.tm-rd-reset:hover { background: #3f3f46; }',
+      '@media (max-width: 960px) { #' + PANEL_ID + ' { right: 12px; left: 12px; top: 56px; width: auto; max-width: 420px; margin: 0 auto; } }'
+    ].join('\n');
+
+    function ensureBaseStyle() {
+      if (!document.head || document.getElementById(STYLE_ID)) return;
+      var style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = uiCSS;
+      markUI(style);
+      document.head.appendChild(style);
+    }
+
+    function applyTypographyCSS() {
+      if (!document.head) return;
+      var dyn = document.getElementById(DYNAMIC_STYLE_ID);
+      if (!dyn) {
+        dyn = document.createElement('style');
+        dyn.id = DYNAMIC_STYLE_ID;
+        markUI(dyn);
+        document.head.appendChild(dyn);
+      }
+      if (!active || !settings.enabled) {
+        dyn.textContent = '';
+        return;
+      }
+      var widthRule = settings.fullWidth ? '100%' : settings.maxWidth + 'px';
+      dyn.textContent = [
+        '[data-element-id="chat-messages-container"],',
+        '[data-element-id="chat-messages-container"] > div,',
+        '[data-element-id="chat-messages-container"] [class*="max-w-"],',
+        '[data-element-id="chat-space-wrapper"] [class*="max-w-"],',
+        '[data-element-id="ai-response"],',
+        '[data-element-id="user-message"],',
+        'main [class*="max-w-3xl"],',
+        'main [class*="max-w-4xl"],',
+        'main [class*="max-w-5xl"] {',
+        '  max-width: ' + widthRule + ' !important;',
+        '  width: 100% !important;',
+        '  box-sizing: border-box !important;',
+        '}',
+        '[data-element-id="chat-messages-container"] {',
+        '  padding-left: ' + settings.sideMargin + 'px !important;',
+        '  padding-right: ' + settings.sideMargin + 'px !important;',
+        '}',
+        '[data-element-id="ai-response"],',
+        '[data-element-id="user-message"],',
+        '[data-element-id="chat-messages-container"] .prose,',
+        '[data-element-id="chat-messages-container"] .markdown-body,',
+        '[data-element-id="chat-messages-container"] p,',
+        '[data-element-id="chat-messages-container"] li {',
+        '  font-family: ' + settings.fontFamily + ' !important;',
+        '  font-size: ' + settings.fontSize + 'px !important;',
+        '  line-height: ' + settings.lineHeight + ' !important;',
+        '  letter-spacing: ' + settings.letterSpacing + 'em !important;',
+        '}',
+        '[data-element-id="chat-messages-container"] p,',
+        '[data-element-id="chat-messages-container"] ul,',
+        '[data-element-id="chat-messages-container"] ol,',
+        '[data-element-id="chat-messages-container"] blockquote {',
+        '  margin-bottom: ' + settings.paraSpacing + 'em !important;',
+        '}'
+      ].join('\n');
+    }
+
+    function findMoreActionsMenuContainer() {
+      /* Fast scoped search: look only inside open menus/popovers instead of walking every text node on the page */
+      var menus = document.querySelectorAll('[role="menu"], [data-headlessui-state="open"], [data-radix-popper-content-wrapper], div.fixed, div.absolute');
+      for (var i = menus.length - 1; i >= 0; i--) {
+        var m = menus[i];
+        if (m.offsetParent === null) continue;
+        var txt = m.textContent || '';
+        if (txt.indexOf('About this chat') !== -1 && txt.indexOf('Toggle select mode') !== -1) {
+          /* Find innermost container holding both */
+          var inner = m.querySelector('div');
+          var target = m;
+          var kids = m.querySelectorAll('div');
+          for (var j = kids.length - 1; j >= 0; j--) {
+            var kt = kids[j].textContent || '';
+            if (kt.indexOf('About this chat') !== -1 && kt.indexOf('Toggle select mode') !== -1) {
+              target = kids[j];
+              break;
+            }
+          }
+          return target || inner || m;
+        }
+      }
+      return null;
+    }
+
+    function buildPanel() {
+      if (!document.body) return null;
+      var panel = document.getElementById(PANEL_ID);
+      if (panel) return panel;
+
+      panel = document.createElement('div');
+      panel.id = PANEL_ID;
+      markUI(panel);
+
+      function createSliderRow(label, key, min, max, step, unit, disabledCheck) {
+        var row = document.createElement('div');
+        row.className = 'tm-rd-row';
+        var head = document.createElement('div');
+        head.className = 'tm-rd-head';
+        var lbl = document.createElement('span');
+        lbl.textContent = label;
+        var val = document.createElement('span');
+        val.className = 'tm-rd-val';
+        val.textContent = settings[key] + unit;
+        head.appendChild(lbl);
+        head.appendChild(val);
+
+        var input = document.createElement('input');
+        input.type = 'range';
+        input.className = 'tm-rd-slider';
+        input.min = min;
+        input.max = max;
+        input.step = step;
+        input.value = settings[key];
+        if (disabledCheck && disabledCheck()) input.disabled = true;
+
+        input.addEventListener('input', function () {
+          settings[key] = parseFloat(input.value);
+          val.textContent = settings[key] + unit;
+          saveSettings();
+          applyTypographyCSS();
+        });
+        row.appendChild(head);
+        row.appendChild(input);
+        return { row: row, input: input, val: val };
+      }
+
+      var marginCtrl = createSliderRow('Side Margins (L/R)', 'sideMargin', 4, 240, 4, 'px');
+      var widthCtrl = createSliderRow('Max Content Width', 'maxWidth', 550, 1600, 10, 'px', function () { return settings.fullWidth; });
+
+      var fullWidthWrap = document.createElement('label');
+      fullWidthWrap.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11px;color:#a1a1aa;cursor:pointer;';
+      var fullWidthCb = document.createElement('input');
+      fullWidthCb.type = 'checkbox';
+      fullWidthCb.checked = settings.fullWidth;
+      fullWidthCb.addEventListener('change', function () {
+        settings.fullWidth = fullWidthCb.checked;
+        widthCtrl.input.disabled = settings.fullWidth;
+        widthCtrl.val.textContent = settings.fullWidth ? 'Full (100%)' : settings.maxWidth + 'px';
+        saveSettings();
+        applyTypographyCSS();
+      });
+      if (settings.fullWidth) widthCtrl.val.textContent = 'Full (100%)';
+      fullWidthWrap.appendChild(fullWidthCb);
+      fullWidthWrap.appendChild(document.createTextNode('Unlock full container width (use Side Margins to wrap)'));
+      widthCtrl.row.appendChild(fullWidthWrap);
+
+      var sizeCtrl = createSliderRow('Font Size', 'fontSize', 13, 24, 1, 'px');
+      var lineCtrl = createSliderRow('Line Spacing', 'lineHeight', 1.2, 2.2, 0.05, 'x');
+      var paraCtrl = createSliderRow('Paragraph Gap', 'paraSpacing', 0.4, 2.0, 0.1, 'em');
+      var trackCtrl = createSliderRow('Letter Spacing', 'letterSpacing', -0.02, 0.08, 0.005, 'em');
+
+      var fontRow = document.createElement('div');
+      fontRow.className = 'tm-rd-row';
+      var fontHead = document.createElement('div');
+      fontHead.className = 'tm-rd-head';
+      var fontTitle = document.createElement('span');
+      fontTitle.textContent = 'Font Style';
+      fontHead.appendChild(fontTitle);
+
+      var fontSelect = document.createElement('select');
+      fontSelect.className = 'tm-rd-select';
+      [
+        { label: 'Default App Font', val: 'inherit' },
+        { label: 'Clean Sans (Inter / System)', val: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' },
+        { label: 'Editorial Serif (Georgia / Lora)', val: 'Georgia, Cambria, "Times New Roman", Times, serif' },
+        { label: 'Monospace (JetBrains / Consolas)', val: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' }
+      ].forEach(function (f) {
+        var opt = document.createElement('option');
+        opt.value = f.val;
+        opt.textContent = f.label;
+        if (settings.fontFamily === f.val) opt.selected = true;
+        fontSelect.appendChild(opt);
+      });
+      fontSelect.addEventListener('change', function () {
+        settings.fontFamily = fontSelect.value;
+        saveSettings();
+        applyTypographyCSS();
+      });
+      fontRow.appendChild(fontHead);
+      fontRow.appendChild(fontSelect);
+
+      var footer = document.createElement('div');
+      footer.className = 'tm-rd-actions';
+      var enableLbl = document.createElement('label');
+      enableLbl.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;';
+      var enableCb = document.createElement('input');
+      enableCb.type = 'checkbox';
+      enableCb.checked = settings.enabled;
+      enableCb.addEventListener('change', function () {
+        settings.enabled = enableCb.checked;
+        saveSettings();
+        applyTypographyCSS();
+      });
+      enableLbl.appendChild(enableCb);
+      enableLbl.appendChild(document.createTextNode('Active'));
+
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'tm-rd-reset';
+      resetBtn.textContent = 'Reset Defaults';
+      resetBtn.addEventListener('click', function () {
+        settings = Object.assign({}, DEFAULTS);
+        saveSettings();
+        applyTypographyCSS();
+        panel.remove();
+        var rebuilt = buildPanel();
+        if (rebuilt) rebuilt.classList.add('open');
+      });
+      footer.appendChild(enableLbl);
+      footer.appendChild(resetBtn);
+
+      panel.appendChild(marginCtrl.row);
+      panel.appendChild(widthCtrl.row);
+      panel.appendChild(sizeCtrl.row);
+      panel.appendChild(lineCtrl.row);
+      panel.appendChild(paraCtrl.row);
+      panel.appendChild(trackCtrl.row);
+      panel.appendChild(fontRow);
+      panel.appendChild(footer);
+      document.body.appendChild(panel);
+      return panel;
+    }
+
+    function injectMenuRow() {
+      if (!active || document.getElementById(MENU_ROW_ID)) return;
+      var menuContainer = findMoreActionsMenuContainer();
+      if (!menuContainer) return;
+      var panel = buildPanel();
+      if (!panel) return;
+
+      var row = document.createElement('button');
+      row.id = MENU_ROW_ID;
+      row.type = 'button';
+      markUI(row);
+
+      var badge = document.createElement('span');
+      badge.style.cssText = 'font-weight:700;font-size:13px;width:16px;text-align:center;';
+      badge.textContent = 'Aa';
+      var label = document.createElement('span');
+      label.textContent = 'Reader Typography (Aa)';
+      row.appendChild(badge);
+      row.appendChild(label);
+
+      row.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var moreBtn = document.querySelector('button[data-element-id="chat-header-more-button"]');
+        if (moreBtn) moreBtn.click();
+        setTimeout(function () { panel.classList.add('open'); }, 40);
+      });
+      menuContainer.appendChild(row);
+    }
+
+    var clickBound = false;
+    function bindOnce() {
+      if (clickBound) return;
+      clickBound = true;
+      document.addEventListener('click', function (e) {
+        if (!active) return;
+        var panel = document.getElementById(PANEL_ID);
+        var mRow = document.getElementById(MENU_ROW_ID);
+        if (panel && panel.classList.contains('open') && !panel.contains(e.target) && (!mRow || !mRow.contains(e.target))) {
+          panel.classList.remove('open');
+        }
+        if (e.target && e.target.closest && e.target.closest('button[data-element-id="chat-header-more-button"]')) {
+          setTimeout(injectMenuRow, 30);
+          setTimeout(injectMenuRow, 120);
+        }
+      }, true);
+    }
+
+    function setEnabled(on) {
+      active = !!on;
+      ensureBaseStyle();
+      bindOnce();
+      applyTypographyCSS();
+      if (active) {
+        buildPanel();
+      } else {
+        var panel = document.getElementById(PANEL_ID);
+        if (panel) panel.classList.remove('open');
+        var row = document.getElementById(MENU_ROW_ID);
+        if (row) row.remove();
+      }
+    }
+
+    return { setEnabled: setEnabled };
+  })();
+
+  /* =====================================================================
+     SUB-MODULE 2: CHAPTER NAVIGATOR (Zero unthrottled MutationObserver)
+     ===================================================================== */
+  var Chapters = (function () {
+    var STYLE_ID = 'tm-ext-chapters-style';
+    var DESKTOP_BTN_ID = 'tm-ext-chapters-desktop-btn';
+    var MOBILE_BTN_ID = 'tm-ext-chapters-mobile-btn';
+    var PANEL_ID = 'tm-ext-chapters-panel';
+    var active = false;
+
+    var css = [
+      '#' + DESKTOP_BTN_ID + ' { width: 36px; height: 36px; border-radius: 8px; background: transparent; border: none; color: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 16px; transition: background-color 0.15s; }',
+      '#' + DESKTOP_BTN_ID + ':hover { background: rgba(255,255,255,0.2); }',
+      '#' + MOBILE_BTN_ID + ' { display: none; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px; color: inherit; background: transparent; border: none; cursor: pointer; flex-shrink: 0; font-size: 16px; transition: background-color 0.15s; }',
+      '#' + MOBILE_BTN_ID + ':hover, #' + MOBILE_BTN_ID + ':active { background: rgba(255,255,255,0.2); }',
+      '#' + PANEL_ID + ' { position: fixed; top: 54px; right: 24px; width: 380px; max-height: 70vh; overflow-y: auto; background: #18181b; border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; box-shadow: 0 12px 28px rgba(0,0,0,0.75); z-index: 10002; padding: 5px; display: none; flex-direction: column; gap: 3px; }',
+      '#' + PANEL_ID + '.open { display: flex; }',
+      '.tm-ch-item { text-align: left; padding: 6px 8px; border-radius: 6px; border: none; background: transparent; color: #e4e4e7; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }',
+      '.tm-ch-item:hover { background: rgba(255,255,255,0.1); }',
+      '.tm-ch-title { font-weight: 700; color: #38bdf8; font-size: 11px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.tm-ch-txt { color: #a1a1aa; font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
+      '@keyframes tmChFlash { 0% { outline: 2px solid #38bdf8; background-color: rgba(56, 189, 248, 0.14); } 100% { outline: 2px solid transparent; background-color: transparent; } }',
+      '.tm-ch-highlight { animation: tmChFlash 1.8s ease-out; border-radius: 8px; }',
+      '@media (max-width: 960px) {',
+      '  #' + DESKTOP_BTN_ID + ' { display: none !important; }',
+      '  #' + MOBILE_BTN_ID + ' { display: inline-flex !important; }',
+      '  #' + PANEL_ID + ' { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62vh; border-radius: 16px 16px 0 0; border-left: none; border-right: none; border-bottom: none; padding: 10px; box-sizing: border-box; }',
+      '  .tm-ch-item { padding: 8px 10px; background: #27272a; margin-bottom: 2px; }',
+      '}'
+    ].join('\n');
+
+    function ensureStyle() {
+      if (!document.head || document.getElementById(STYLE_ID)) return;
+      var s = document.createElement('style');
+      s.id = STYLE_ID;
+      s.textContent = css;
+      markUI(s);
+      document.head.appendChild(s);
+    }
+
+    function makeListIcon() {
+      var ns = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '18');
+      svg.setAttribute('height', '18');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      [
+        ['8', '6', '21', '6'], ['8', '12', '21', '12'], ['8', '18', '21', '18'],
+        ['3', '6', '3.01', '6'], ['3', '12', '3.01', '12'], ['3', '18', '3.01', '18']
+      ].forEach(function (c) {
+        var line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', c[0]); line.setAttribute('y1', c[1]);
+        line.setAttribute('x2', c[2]); line.setAttribute('y2', c[3]);
+        svg.appendChild(line);
+      });
+      return svg;
+    }
+
+    function isAfter(a, b) {
+      return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+
+    function getPrompts() {
+      if (Core) {
+        var u = Core.getUserBlocks();
+        if (u.length > 0) return u;
+      }
+      var blocks = Array.from(document.querySelectorAll('[data-element-id="user-message"], [data-message-role="user"]'));
+      return blocks.filter(function (el, idx, arr) {
+        return !arr.some(function (other, oIdx) { return oIdx !== idx && other.contains(el); });
+      });
+    }
+
+    function findFollowingResponseHeading(promptEl, nextPromptEl) {
+      var candidates = (Core ? Core.getAssistantBlocks() : []).filter(function (el) {
+        if (!isAfter(promptEl, el)) return false;
+        if (nextPromptEl && !isAfter(el, nextPromptEl)) return false;
+        return true;
+      });
+      for (var i = 0; i < candidates.length; i++) {
+        var block = candidates[i];
+        var headings = block.querySelectorAll('h1, h2, h3, h4');
+        for (var h = 0; h < headings.length; h++) {
+          if (headings[h].closest('button, details, summary, [data-tm-ui="1"]')) continue;
+          var hText = (headings[h].textContent || '').replace(/\s+/g, ' ').trim();
+          if (hText.length > 0 && hText.length <= 90) return hText;
+        }
+        var paragraphs = block.querySelectorAll('p, li');
+        for (var p = 0; p < paragraphs.length; p++) {
+          var para = paragraphs[p];
+          if (para.closest('button, details, summary, [data-tm-ui="1"]')) continue;
+          var pText = getCleanText(para).replace(/\s+/g, ' ');
+          if (!pText) continue;
+          var boldEl = para.querySelector('strong, b');
+          if (boldEl) {
+            var bText = (boldEl.textContent || '').replace(/\s+/g, ' ').trim();
+            if (bText.length >= 2 && bText.length <= 90 && pText.indexOf(bText) === 0) return bText;
+          }
+          break;
+        }
+      }
+      return '';
+    }
+
+    function populatePanel(panel) {
+      panel.innerHTML = '';
+      var prompts = getPrompts();
+      if (prompts.length === 0) {
+        var empty = document.createElement('div');
+        empty.style.cssText = 'padding: 10px; text-align: center; color: #a1a1aa; font-size: 11px;';
+        empty.textContent = 'No chapters or prompts indexed in this chat yet.';
+        panel.appendChild(empty);
+        return;
+      }
+
+      prompts.forEach(function (el, index) {
+        var rawPrompt = getCleanText(el).replace(/\s+/g, ' ').trim();
+        var nextPrompt = index + 1 < prompts.length ? prompts[index + 1] : null;
+        var chapterHeading = findFollowingResponseHeading(el, nextPrompt);
+        var isPatch = isPatchText(rawPrompt);
+
+        var item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'tm-ch-item';
+
+        var title = document.createElement('span');
+        title.className = 'tm-ch-title';
+        title.textContent = (isPatch ? '🩹 ' : '') + (chapterHeading || ('Prompt ' + (index + 1)));
+
+        var txt = document.createElement('span');
+        txt.className = 'tm-ch-txt';
+        txt.textContent = rawPrompt.length > 140 ? rawPrompt.slice(0, 140) + '...' : rawPrompt;
+
+        item.appendChild(title);
+        item.appendChild(txt);
+        item.addEventListener('click', function () {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.remove('tm-ch-highlight');
+          void el.offsetWidth;
+          el.classList.add('tm-ch-highlight');
+          panel.classList.remove('open');
+        });
+        panel.appendChild(item);
+      });
+    }
+
+    function ensurePanel() {
+      var panel = document.getElementById(PANEL_ID);
+      if (!panel && document.body) {
+        panel = document.createElement('div');
+        panel.id = PANEL_ID;
+        markUI(panel);
+        document.body.appendChild(panel);
+        document.addEventListener('click', function (e) {
+          var dBtn = document.getElementById(DESKTOP_BTN_ID);
+          var mBtn = document.getElementById(MOBILE_BTN_ID);
+          if (!panel.classList.contains('open')) return;
+          if (!panel.contains(e.target) && (!dBtn || !dBtn.contains(e.target)) && (!mBtn || !mBtn.contains(e.target))) {
+            panel.classList.remove('open');
+          }
+        });
+      }
+      return panel;
+    }
+
+    function togglePanel(e) {
+      if (e) e.stopPropagation();
+      var panel = ensurePanel();
+      if (!panel) return;
+      var opening = !panel.classList.contains('open');
+      if (opening) populatePanel(panel);
+      panel.classList.toggle('open', opening);
+    }
+
+    function mountButtons() {
+      if (!active || !document.body) return;
+      ensureStyle();
+      ensurePanel();
+
+      var searchBtn =
+        document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
+        document.querySelector('button[data-element-id="minimap-button"]');
+
+      if (searchBtn && searchBtn.parentElement) {
+        if (!document.getElementById(DESKTOP_BTN_ID)) {
+          var dBtn = document.createElement('button');
+          dBtn.id = DESKTOP_BTN_ID;
+          dBtn.type = 'button';
+          dBtn.title = 'Chapters';
+          dBtn.setAttribute('aria-label', 'Chapters');
+          markUI(dBtn);
+          dBtn.appendChild(makeListIcon());
+          dBtn.addEventListener('click', togglePanel);
+          searchBtn.insertAdjacentElement('beforebegin', dBtn);
+        }
+        if (!document.getElementById(MOBILE_BTN_ID)) {
+          var mBtn = document.createElement('button');
+          mBtn.id = MOBILE_BTN_ID;
+          mBtn.type = 'button';
+          mBtn.title = 'Chapters';
+          mBtn.setAttribute('aria-label', 'Chapters');
+          markUI(mBtn);
+          mBtn.appendChild(makeListIcon());
+          mBtn.addEventListener('click', togglePanel);
+          searchBtn.insertAdjacentElement('afterend', mBtn);
+        }
+      }
+    }
+
+    function removeButtons() {
+      [DESKTOP_BTN_ID, MOBILE_BTN_ID].forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) b.remove();
+      });
+      var panel = document.getElementById(PANEL_ID);
+      if (panel) panel.classList.remove('open');
+    }
+
+    function setEnabled(on) {
+      active = !!on;
+      if (active) {
+        mountButtons();
+        if (Core) Core.onDomChange('tm-chapters', mountButtons, { debounce: 400, pauseDuringStream: true });
+      } else {
+        if (Core) Core.offDomChange('tm-chapters');
+        removeButtons();
+      }
+    }
+
+    return { setEnabled: setEnabled };
+  })();
+
+  /* =====================================================================
+     SUB-MODULE 3: TURN FOLDER + VISIBLE READ MODE TOGGLE
+     (No repeated full-chat cloning while AI is streaming)
+     ===================================================================== */
+  var TurnFolder = (function () {
+    var OVERRIDES_KEY = 'tm_turn_fold_overrides_v2';
+    var READ_MODE_KEY = 'tm_turn_read_mode_v2';
+    var STYLE_ID = 'tm-ext-turnfolder-style';
+    var READ_BTN_ID = 'tm-hub-readmode-btn';
+
+    function loadJSON(key, fallback) {
+      try {
+        var raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        var parsed = JSON.parse(raw);
+        return parsed !== null && parsed !== undefined ? parsed : fallback;
+      } catch (e) { return fallback; }
+    }
+    function saveJSON(key, val) {
+      try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    }
+
+    var overridesByChat = loadJSON(OVERRIDES_KEY, {});
+    var isReadMode = localStorage.getItem(READ_MODE_KEY) === '1';
+    var active = false;
+    var isRendering = false;
+
+    function getChatOverrides() {
+      var ck = getChatKey();
+      if (!overridesByChat[ck] || typeof overridesByChat[ck] !== 'object') {
+        overridesByChat[ck] = {};
+      }
+      return overridesByChat[ck];
+    }
+
+    function persistOverrides() {
+      saveJSON(OVERRIDES_KEY, overridesByChat);
+    }
+
+    var css = [
+      '.tm-tf-header-strip { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0; margin-bottom: 4px; background: transparent; border: none; font-size: 11px; color: #a1a1aa; user-select: none; }',
+      '.tm-tf-header-strip .tm-tf-left-info { display: none; align-items: center; gap: 6px; flex: 1; min-width: 0; }',
+      '.tm-tf-header-strip.is-folded { justify-content: space-between; padding: 4px 9px; margin-bottom: 0; border-radius: 7px; background: #141418; border: 1px solid rgba(56, 189, 248, 0.32); color: #e4e4e7; cursor: pointer; }',
+      '.tm-tf-header-strip.is-folded .tm-tf-left-info { display: flex; }',
+      '.tm-tf-header-strip.is-folded:hover { background: #1c1c22; border-color: rgba(56, 189, 248, 0.55); }',
+      '.tm-tf-header-strip.is-folded.is-patch-turn { border-color: rgba(251, 191, 36, 0.35); }',
+      '.tm-tf-toggle-btn { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.14); background: rgba(39, 39, 42, 0.72); color: #a1a1aa; font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: color 0.14s, background-color 0.14s, border-color 0.14s; }',
+      '.tm-tf-toggle-btn:hover { background: #3f3f46; color: #f4f4f5; border-color: rgba(255,255,255,0.28); }',
+      '.tm-tf-header-strip.is-folded .tm-tf-toggle-btn { padding: 2px 7px; font-size: 10.5px; background: #27272a; color: #e4e4e7; }',
+      '.tm-tf-badge-role { font-weight: 700; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; flex-shrink: 0; }',
+      '.tm-tf-badge-role.user { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }',
+      '.tm-tf-badge-role.ai { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }',
+      '.tm-tf-badge-patch { font-weight: 700; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.4); flex-shrink: 0; }',
+      '.tm-tf-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a1a1aa; font-style: italic; flex: 1 1 auto; min-width: 0; }',
+      '.tm-tf-folded-hidden { display: none !important; }'
+    ].join('\n');
+
+    function ensureStyle() {
+      if (!document.head || document.getElementById(STYLE_ID)) return;
+      var s = document.createElement('style');
+      s.id = STYLE_ID;
+      s.textContent = css;
+      markUI(s);
+      document.head.appendChild(s);
+    }
+
+    function syncReadModeDockButton() {
+      if (!Core) return;
+      if (!active) {
+        Core.removeDockButton(READ_BTN_ID);
+        return;
+      }
+      var btn = document.getElementById(READ_BTN_ID);
+      if (!btn) {
+        btn = Core.registerDockButton(READ_BTN_ID, {
+          label: isReadMode ? '📖 Read: ON' : '📖 Read',
+          title: 'Toggle Read Mode (auto-folds inline patch turns so your story reads cleanly)',
+          variant: isReadMode ? 'emerald' : '',
+          order: 30,
+          onClick: function () {
+            setReadMode(!isReadMode);
+          }
+        });
+      }
+      if (btn) {
+        btn.textContent = isReadMode ? '📖 Read: ON' : '📖 Read';
+        btn.classList.toggle('active', isReadMode);
+        btn.classList.toggle('emerald', isReadMode);
+      }
+    }
+
+    function setTurnFoldVisualState(container, strip, folded) {
+      if (!strip) return;
+      strip.classList.toggle('is-folded', folded);
+      var toggleBtn = strip.querySelector('.tm-tf-toggle-btn');
+      if (toggleBtn) toggleBtn.textContent = folded ? '▸ Unfold' : '▾ Fold';
+
+      var hasActiveEditor = !!container.querySelector('textarea');
+      Array.from(container.children).forEach(function (child) {
+        if (child === strip) return;
+        if (folded && !hasActiveEditor) child.classList.add('tm-tf-folded-hidden');
+        else child.classList.remove('tm-tf-folded-hidden');
+      });
+    }
+
+    function isTurnFolded(turnKey, isPatch, overrides) {
+      if (Object.prototype.hasOwnProperty.call(overrides, turnKey)) {
+        return overrides[turnKey] === true;
+      }
+      return isReadMode && isPatch;
+    }
+
+    function renderTurnFolders() {
+      if (!active || isRendering) return;
+      isRendering = true;
+      try {
+        ensureStyle();
+        syncReadModeDockButton();
+
+        var aiBlocks = Core ? Core.getAssistantBlocks() : [];
+        var userBlocks = Core ? Core.getUserBlocks() : [];
+        var combined = [];
+        userBlocks.forEach(function (node) { combined.push({ role: 'user', el: node }); });
+        aiBlocks.forEach(function (node) { combined.push({ role: 'ai', el: node }); });
+
+        combined.sort(function (a, b) {
+          if (a.el === b.el) return 0;
+          return (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+        });
+
+        var overrides = getChatOverrides();
+        var userSeq = 0;
+        var aiSeq = 0;
+        var prevWasPatchPrompt = false;
+
+        combined.forEach(function (item) {
+          var seq = item.role === 'user' ? (++userSeq) : (++aiSeq);
+          var existingStrip = item.el.querySelector(':scope > .tm-tf-header-strip');
+          var turnKey = item.el.dataset.tmTfKey;
+          var isPatch = item.el.dataset.tmTfPatch === '1';
+
+          /* Fast path: only extract text & build strip once per message element */
+          if (!existingStrip || !turnKey) {
+            var txt = getCleanText(item.el);
+            if (!txt) return;
+
+            isPatch = item.role === 'user' ? isPatchText(txt) : (isPatchText(txt) || prevWasPatchPrompt);
+            turnKey = item.role + ':' + seq + ':' + txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
+            item.el.dataset.tmTfKey = turnKey;
+            item.el.dataset.tmTfPatch = isPatch ? '1' : '0';
+
+            if (!existingStrip) {
+              var strip = document.createElement('div');
+              strip.className = 'tm-tf-header-strip' + (isPatch ? ' is-patch-turn' : '');
+              markUI(strip);
+
+              var leftGroup = document.createElement('div');
+              leftGroup.className = 'tm-tf-left-info';
+
+              var roleBadge = document.createElement('span');
+              roleBadge.className = 'tm-tf-badge-role ' + item.role;
+              roleBadge.textContent = item.role === 'user' ? ('Prompt #' + seq) : ('Reply #' + seq);
+              leftGroup.appendChild(roleBadge);
+
+              if (isPatch) {
+                var patchBadge = document.createElement('span');
+                patchBadge.className = 'tm-tf-badge-patch';
+                patchBadge.textContent = '🩹 Inline Patch';
+                leftGroup.appendChild(patchBadge);
+              }
+
+              var preview = document.createElement('span');
+              preview.className = 'tm-tf-preview';
+              preview.textContent = txt.replace(/\s+/g, ' ').slice(0, 95) + (txt.length > 95 ? '…' : '');
+              leftGroup.appendChild(preview);
+
+              var btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'tm-tf-toggle-btn';
+
+              (function (capturedEl, capturedKey, capturedPatch) {
+                btn.addEventListener('click', function (e) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.stopImmediatePropagation();
+                  var ov = getChatOverrides();
+                  ov[capturedKey] = !isTurnFolded(capturedKey, capturedPatch, ov);
+                  persistOverrides();
+                  renderTurnFolders();
+                });
+                strip.addEventListener('click', function (e) {
+                  if (e.target && e.target.closest && e.target.closest('.tm-tf-toggle-btn')) return;
+                  var ov = getChatOverrides();
+                  if (isTurnFolded(capturedKey, capturedPatch, ov)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    ov[capturedKey] = false;
+                    persistOverrides();
+                    renderTurnFolders();
+                  }
+                });
+              })(item.el, turnKey, isPatch);
+
+              strip.appendChild(leftGroup);
+              strip.appendChild(btn);
+              item.el.insertBefore(strip, item.el.firstChild);
+              existingStrip = strip;
+            }
+          }
+
+          if (item.role === 'user') prevWasPatchPrompt = isPatch;
+          else prevWasPatchPrompt = false;
+
+          var folded = isTurnFolded(turnKey, isPatch, overrides);
+          setTurnFoldVisualState(item.el, existingStrip, folded);
+        });
+      } finally {
+        isRendering = false;
+      }
+    }
+
+    function teardownFolders() {
+      document.querySelectorAll('.tm-tf-folded-hidden').forEach(function (n) {
+        n.classList.remove('tm-tf-folded-hidden');
+      });
+      document.querySelectorAll('.tm-tf-header-strip').forEach(function (s) {
+        s.remove();
+      });
+      if (Core) Core.removeDockButton(READ_BTN_ID);
+    }
+
+    function setReadMode(enabled) {
+      isReadMode = !!enabled;
+      localStorage.setItem(READ_MODE_KEY, isReadMode ? '1' : '0');
+      overridesByChat[getChatKey()] = {};
+      persistOverrides();
+      syncReadModeDockButton();
+      renderTurnFolders();
+      if (Core) Core.showToast(isReadMode ? '📖 Read Mode ON — patch turns auto-folded' : '📖 Read Mode OFF', 2200);
+    }
+
+    window.TMTurnFolder = {
+      refresh: renderTurnFolders,
+      setReadMode: setReadMode,
+      isReadMode: function () { return isReadMode; }
+    };
+
+    function setEnabled(on) {
+      active = !!on;
+      if (active) {
+        renderTurnFolders();
+        if (Core) {
+          Core.onDomChange('tm-turn-folder', renderTurnFolders, { debounce: 300, pauseDuringStream: true });
+          Core.onChatChange('tm-turn-folder', renderTurnFolders);
+        }
+      } else {
+        if (Core) {
+          Core.offDomChange('tm-turn-folder');
+          Core.offChatChange('tm-turn-folder');
+        }
+        teardownFolders();
+      }
+    }
+
+    return { setEnabled: setEnabled };
+  })();
+
+  /* Wire all 3 sub-modules into TMCore live toggles */
+  Typography.setEnabled(isFeatureOn('typography'));
+  Chapters.setEnabled(isFeatureOn('chapters'));
+  TurnFolder.setEnabled(isFeatureOn('turnFolder'));
+
+  if (Core) {
+    Core.onFeatureToggle('typography', Typography.setEnabled);
+    Core.onFeatureToggle('chapters', Chapters.setEnabled);
+    Core.onFeatureToggle('turnFolder', TurnFolder.setEnabled);
+  }
+})();

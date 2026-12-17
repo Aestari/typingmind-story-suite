@@ -1,0 +1,1200 @@
+(function () {
+  'use strict';
+
+  /* Emergency hard kill-switch (disables everything including Hub) */
+  if (
+    window.location.search.indexOf('tm_safe=1') !== -1 ||
+    localStorage.getItem('tm_ext_disable') === '1'
+  ) {
+    return;
+  }
+
+  /* Prevent double initialization */
+  if (window.TMCore && window.TMCore._version) {
+    return;
+  }
+
+  var VERSION = '2.0.0';
+  var CFG_KEY = 'tm_suite_hub_cfg_v1';
+  var STYLE_ID = 'tm-core-hub-style';
+  var DOCK_ID = 'tm-core-hub-dock';
+  var PANEL_ID = 'tm-core-hub-panel';
+  var TOAST_ID = 'tm-core-hub-toast';
+
+  /* Capture base URL from the script tag that loaded tm-core-hub.js */
+  var DETECTED_BASE_URL = (function () {
+    try {
+      var cur = document.currentScript;
+      if (cur && cur.src) {
+        return cur.src.replace(/[^\/?#]+(?:\?.*)?(?:#.*)?$/, '');
+      }
+      var scripts = document.getElementsByTagName('script');
+      for (var i = scripts.length - 1; i >= 0; i--) {
+        var s = scripts[i].src || '';
+        if (/tm-core-hub\.js/i.test(s)) {
+          return s.replace(/[^\/?#]+(?:\?.*)?(?:#.*)?$/, '');
+        }
+      }
+    } catch (e) {}
+    return '';
+  })();
+
+  function isMobileDevice() {
+    var ua = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+    return ua || window.innerWidth < 900;
+  }
+
+  var DEVICE_KEY = isMobileDevice() ? 'mobile' : 'desktop';
+
+  /* Module Registry (maps feature keys to script files & lazy-load behavior) */
+  var MODULE_META = [
+    {
+      id: 'typography',
+      file: 'modules/tm-reading-nav.js',
+      bundle: 'readingNav',
+      label: 'Reader Typography',
+      desc: 'Font style, size, margins & line spacing',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'chapters',
+      file: 'modules/tm-reading-nav.js',
+      bundle: 'readingNav',
+      label: 'Chapter Navigator',
+      desc: 'Table of contents & smooth scene jump',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'turnFolder',
+      file: 'modules/tm-reading-nav.js',
+      bundle: 'readingNav',
+      label: 'Turn Folder & Read Mode',
+      desc: 'Fold/unfold messages & auto-hide patch clutter',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'sideDock',
+      file: 'modules/tm-side-dock.js',
+      bundle: 'sideDock',
+      label: 'Side Writer Dock',
+      desc: 'Split-screen prompt box & Latest Output panel',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: false
+    },
+    {
+      id: 'modelLedger',
+      file: 'modules/tm-model-ledger.js',
+      bundle: 'modelLedger',
+      label: 'Page Model Ledger',
+      desc: 'Tracks which AI model wrote each reply/page',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'styleLinter',
+      file: 'modules/tm-style-linter.js',
+      bundle: 'styleLinter',
+      label: 'Style Linter & Auto-Patcher',
+      desc: 'Live prose checks, highlights & rewrite popover',
+      instant: false,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'styleStudio',
+      file: 'modules/tm-style-studio.js',
+      bundle: 'styleStudio',
+      label: 'Style Studio, Miner & Guidelines',
+      desc: 'Loads on demand when you open the Linter panel',
+      instant: false,
+      lazy: true,
+      desktopDefault: true,
+      mobileDefault: true
+    },
+    {
+      id: 'branchPatcher',
+      file: 'modules/tm-branch-patcher.js',
+      bundle: 'branchPatcher',
+      label: 'Prompt Branch Patcher',
+      desc: 'Splice revisions back into earlier turns + undo',
+      instant: false,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: false
+    },
+    {
+      id: 'docxExporter',
+      file: 'modules/tm-docx-exporter.js',
+      bundle: 'docxExporter',
+      label: 'Word (.docx) Exporter',
+      desc: 'Loads on demand when you click the .docx button',
+      instant: true,
+      lazy: true,
+      desktopDefault: true,
+      mobileDefault: false
+    }
+  ];
+
+  var PRESETS = {
+    drafting: {
+      label: '✍️ Drafting',
+      desc: 'Side Dock, Chapters, Model Ledger, Typography & Turn Folder',
+      flags: {
+        typography: true,
+        chapters: true,
+        turnFolder: true,
+        sideDock: true,
+        modelLedger: true,
+        styleLinter: false,
+        styleStudio: false,
+        branchPatcher: false,
+        docxExporter: true
+      }
+    },
+    polishing: {
+      label: '🧹 Polishing',
+      desc: 'Style Linter, Studio, Branch Patcher, Turn Folder & Model Ledger',
+      flags: {
+        typography: true,
+        chapters: true,
+        turnFolder: true,
+        sideDock: false,
+        modelLedger: true,
+        styleLinter: true,
+        styleStudio: true,
+        branchPatcher: true,
+        docxExporter: true
+      }
+    },
+    reading: {
+      label: '📖 Reading',
+      desc: 'Clean Typography, Chapters & Turn Folder with Read Mode ON',
+      readMode: true,
+      flags: {
+        typography: true,
+        chapters: true,
+        turnFolder: true,
+        sideDock: false,
+        modelLedger: false,
+        styleLinter: false,
+        styleStudio: false,
+        branchPatcher: false,
+        docxExporter: true
+      }
+    },
+    safe: {
+      label: '🛡️ Safe Mode',
+      desc: 'Pause all modules (keeps only this Hub button)',
+      flags: {
+        typography: false,
+        chapters: false,
+        turnFolder: false,
+        sideDock: false,
+        modelLedger: false,
+        styleLinter: false,
+        styleStudio: false,
+        branchPatcher: false,
+        docxExporter: false
+      }
+    },
+    all: {
+      label: '✨ All On',
+      desc: 'Enable all modules for this device',
+      flags: {
+        typography: true,
+        chapters: true,
+        turnFolder: true,
+        sideDock: true,
+        modelLedger: true,
+        styleLinter: true,
+        styleStudio: true,
+        branchPatcher: true,
+        docxExporter: true
+      }
+    }
+  };
+
+  function buildDefaultDeviceFlags(isMob) {
+    var out = {};
+    MODULE_META.forEach(function (m) {
+      out[m.id] = isMob ? m.mobileDefault : m.desktopDefault;
+    });
+    return out;
+  }
+
+  function loadJson(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      var parsed = JSON.parse(raw);
+      return parsed !== null && typeof parsed === 'object' ? parsed : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (e) {}
+  }
+
+  function loadConfig() {
+    var saved = loadJson(CFG_KEY, null);
+    var def = {
+      desktop: buildDefaultDeviceFlags(false),
+      mobile: buildDefaultDeviceFlags(true),
+      channel: 'stable',
+      customBaseUrl: '',
+      testBaseUrl: '',
+      customModuleUrls: {}
+    };
+    if (!saved) return def;
+    def.desktop = Object.assign(def.desktop, saved.desktop || {});
+    def.mobile = Object.assign(def.mobile, saved.mobile || {});
+    def.channel = saved.channel === 'test' ? 'test' : 'stable';
+    def.customBaseUrl = typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : '';
+    def.testBaseUrl = typeof saved.testBaseUrl === 'string' ? saved.testBaseUrl : '';
+    def.customModuleUrls = (saved.customModuleUrls && typeof saved.customModuleUrls === 'object') ? saved.customModuleUrls : {};
+    return def;
+  }
+
+  var config = loadConfig();
+  function saveConfig() {
+    saveJson(CFG_KEY, config);
+  }
+
+  /* --- Shared Helpers: UI Isolation, Clean Text, Chat Key, Patch Detection --- */
+  function markUI(node) {
+    if (node && node.setAttribute) {
+      node.setAttribute('data-tm-ui', '1');
+    }
+    return node;
+  }
+
+  function isInsideTMUI(node) {
+    if (!node) return false;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return false;
+    return !!el.closest(
+      '[data-tm-ui="1"], #' + DOCK_ID + ', #' + PANEL_ID + ', #' + TOAST_ID +
+      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal' +
+      ', #tm-ext-sidedock-ref-panel, #tm-ext-chapters-panel, #tm-ext-reader-panel' +
+      ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text'
+    );
+  }
+
+  var OVERLAY_REMOVE_SELECTOR = [
+    '[data-tm-ui="1"]',
+    '.tm-pml-v7-row',
+    '.tm-pml-v7-picker',
+    '.tm-tf-header-strip',
+    '[data-tm-fold-header]',
+    '[class*="tm-bp-patched-pill"]',
+    '[class*="tm-bp-original-text"]',
+    '[class*="tm-bp-turn-bar"]',
+    '[class*="tm-bp-preview-actions"]',
+    '[class*="tm-bp-diff-drawer"]',
+    '[data-tm-original-text]',
+    '[class*="tm-cn"]',
+    '[id*="tm-cn"]'
+  ].join(', ');
+
+  function stripExtensionNodes(clonedEl, includeStyleHighlights) {
+    if (!clonedEl || !clonedEl.querySelectorAll) return clonedEl;
+    clonedEl.querySelectorAll(OVERLAY_REMOVE_SELECTOR).forEach(function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+    if (includeStyleHighlights) {
+      clonedEl.querySelectorAll('mark.tm-sl-persistent-mark, mark.tm-sl-exact-mark').forEach(function (mk) {
+        if (mk.parentNode) {
+          mk.parentNode.replaceChild(document.createTextNode(mk.textContent || ''), mk);
+        }
+      });
+    }
+    return clonedEl;
+  }
+
+  function getCleanText(node) {
+    if (!node) return '';
+    /* Fast path: if no extension overlays are inside, avoid expensive cloneNode(true) */
+    if (!node.querySelector || !node.querySelector(OVERLAY_REMOVE_SELECTOR)) {
+      return (node.textContent || '').trim();
+    }
+    var clone = node.cloneNode(true);
+    stripExtensionNodes(clone, false);
+    return (clone.textContent || '').trim();
+  }
+
+  function getChatKey() {
+    var h = (window.location.hash || '').replace(/^#/, '');
+    var p = window.location.pathname || '';
+    return (h || p || 'default-chat').slice(0, 120) || 'default-chat';
+  }
+
+  function getLegacyThreadKey() {
+    var p = (window.location.pathname || '').trim();
+    var h = (window.location.hash || '').trim();
+    var q = (window.location.search || '').replace(/([?&])tm_safe=1(&|$)/, '').trim();
+    return (p + q + h) || 'default_thread';
+  }
+
+  /* Unified patch-turn recognition shared across Turn Folder, Branch Patcher & DOCX Exporter */
+  function isPatchPromptText(text) {
+    var t = String(text || '').trim();
+    if (!t) return false;
+    return (
+      /^Surgical Line-Patch Request\b/i.test(t) ||
+      /^Fuzzy Context Revision\b/i.test(t) ||
+      /^Revise ONLY (?:this passage|the highlighted target)\b/i.test(t) ||
+      /^Patch this passage\b/i.test(t) ||
+      /^Strict Rewrite \/ Cut:/i.test(t) ||
+      /^Style Auto-Patch Instructions\b/i.test(t) ||
+      /^Style Constraints for Next Continuation\b/i.test(t) ||
+      /^Regarding the passage around\s+/i.test(t) ||
+      /^Replace with:\s*$/im.test(t) ||
+      /^\*{0,2}Target\s*#1\s*:?\*{0,2}/i.test(t) ||
+      /\bTarget\s*#\d+\s*\[Assistant Turn\s*#\d+/i.test(t)
+    );
+  }
+
+  /* Unified Quick-Edit Prompt Builder (used by both Style Linter & Side Writer Dock) */
+  function buildQuickEditPrompt(kind, quote, contextBlock, extraSuffix) {
+    var cleanQuote = String(quote || '').trim();
+    if (!cleanQuote) return '';
+    var ctx = contextBlock ? ('\n' + contextBlock) : '';
+    var suffix = extraSuffix ? String(extraSuffix) : '';
+
+    if (kind === 'fuzzy') {
+      return (
+        'Fuzzy Context Revision (use surrounding paragraph only for tone/flow context; revise ONLY the highlighted target):\n' +
+        'Highlighted target: "' + cleanQuote + '"' + ctx +
+        '\nRevision direction: ' + suffix
+      );
+    }
+    if (kind === 'patch') {
+      return (
+        'Revise ONLY the highlighted target within this paragraph (do NOT alter surrounding context or regenerate the whole reply):\n' +
+        'Highlighted target: "' + cleanQuote + '"' + ctx +
+        '\nRevision direction: ' + suffix
+      );
+    }
+    if (kind === 'strict' || kind === 'cut') {
+      return (
+        'Strict Rewrite / Cut (use paragraph context only to locate the passage; replace ONLY the highlighted target with zero changes to surrounding text):\n' +
+        'Highlighted target: "' + cleanQuote + '"' + ctx +
+        '\nReplace with: ' + suffix
+      );
+    }
+    /* 'hard' verbatim blockquote */
+    return cleanQuote.split(/\r?\n/).map(function (l) { return '> ' + l; }).join('\n') + '\n\n';
+  }
+
+  function insertIntoComposer(textToInsert, opts) {
+    opts = opts || {};
+    var ta =
+      document.querySelector('[data-tm-input-pane="true"] textarea') ||
+      document.querySelector('[data-element-id="chat-space-end-part"] textarea') ||
+      document.querySelector('textarea');
+    if (!ta || !textToInsert) return false;
+    var existing = ta.value || '';
+    var nextVal = opts.replace
+      ? String(textToInsert)
+      : ((existing && !existing.endsWith('\n') ? existing + '\n\n' : existing) + String(textToInsert));
+    var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    if (setter) setter.call(ta, nextVal);
+    else ta.value = nextVal;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.focus();
+    return true;
+  }
+
+  function outermostBlocks(nodes) {
+    return nodes.filter(function (el) {
+      return !nodes.some(function (other) { return other !== el && other.contains(el); });
+    });
+  }
+
+  function getChatRoot() {
+    return document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main') || document.body;
+  }
+
+  function getAssistantBlocks() {
+    var root = getChatRoot();
+    if (!root) return [];
+    var primary = Array.from(
+      root.querySelectorAll('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]')
+    ).filter(function (el) {
+      return !el.closest('[data-element-id="user-message"], [data-message-role="user"]') && !isInsideTMUI(el);
+    });
+    if (primary.length > 0) return outermostBlocks(primary);
+    var fallback = Array.from(root.querySelectorAll('.prose, .markdown-body')).filter(function (el) {
+      return !el.closest('[data-element-id="user-message"], [data-message-role="user"]') && !isInsideTMUI(el);
+    });
+    return outermostBlocks(fallback);
+  }
+
+  function getUserBlocks() {
+    var root = getChatRoot();
+    if (!root) return [];
+    return outermostBlocks(
+      Array.from(root.querySelectorAll('[data-element-id="user-message"], [data-message-role="user"]')).filter(function (el) {
+        return !isInsideTMUI(el);
+      })
+    );
+  }
+
+  /* Detect whether TypingMind is actively streaming an AI response */
+  function isAIStreaming() {
+    var stopBtn = document.querySelector(
+      'button[data-element-id="stop-generating-button"], button[aria-label*="Stop"], button[title*="Stop generating"]'
+    );
+    if (stopBtn && stopBtn.offsetParent !== null) return true;
+    return false;
+  }
+
+  /* --- Single Shared Smart DOM Observer & Chat Switch Dispatcher --- */
+  var domSubscribers = {};
+  var chatSubscribers = {};
+  var lastKnownChatKey = getChatKey();
+  var mutationBurstCount = 0;
+  var burstResetTimer = null;
+  var mainObserver = null;
+
+  function notifyChatChangeIfNeeded() {
+    var nowKey = getChatKey();
+    if (nowKey !== lastKnownChatKey) {
+      var prev = lastKnownChatKey;
+      lastKnownChatKey = nowKey;
+      Object.keys(chatSubscribers).forEach(function (id) {
+        try { chatSubscribers[id](nowKey, prev); } catch (e) {}
+      });
+    }
+  }
+
+  function scheduleSubscribers() {
+    notifyChatChangeIfNeeded();
+    var streaming = isAIStreaming() || mutationBurstCount > 12;
+    Object.keys(domSubscribers).forEach(function (id) {
+      var sub = domSubscribers[id];
+      if (!sub || typeof sub.fn !== 'function') return;
+      var delay = streaming && sub.pauseDuringStream ? Math.max(sub.debounce, 550) : sub.debounce;
+      if (sub.timer) clearTimeout(sub.timer);
+      sub.timer = setTimeout(function () {
+        sub.timer = null;
+        if (sub.pauseDuringStream && isAIStreaming()) {
+          /* Defer again gently while actively streaming */
+          sub.timer = setTimeout(function () {
+            sub.timer = null;
+            try { sub.fn(); } catch (e) {}
+          }, 500);
+          return;
+        }
+        try { sub.fn(); } catch (e) {}
+      }, delay);
+    });
+  }
+
+  function startSharedObserver() {
+    if (mainObserver || !window.MutationObserver || !document.documentElement) return;
+    mainObserver = new MutationObserver(function (mutations) {
+      var relevant = false;
+      for (var i = 0; i < mutations.length; i++) {
+        if (!isInsideTMUI(mutations[i].target)) {
+          relevant = true;
+          break;
+        }
+      }
+      if (!relevant) return;
+      mutationBurstCount++;
+      if (burstResetTimer) clearTimeout(burstResetTimer);
+      burstResetTimer = setTimeout(function () { mutationBurstCount = 0; }, 450);
+      scheduleSubscribers();
+    });
+    mainObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  function onDomChange(id, fn, opts) {
+    opts = opts || {};
+    domSubscribers[id] = {
+      fn: fn,
+      debounce: typeof opts.debounce === 'number' ? opts.debounce : 220,
+      pauseDuringStream: !!opts.pauseDuringStream,
+      timer: null
+    };
+    startSharedObserver();
+  }
+
+  function offDomChange(id) {
+    if (domSubscribers[id] && domSubscribers[id].timer) {
+      clearTimeout(domSubscribers[id].timer);
+    }
+    delete domSubscribers[id];
+  }
+
+  function onChatChange(id, fn) {
+    chatSubscribers[id] = fn;
+  }
+
+  function offChatChange(id) {
+    delete chatSubscribers[id];
+  }
+
+  window.addEventListener('hashchange', notifyChatChangeIfNeeded);
+  window.addEventListener('popstate', notifyChatChangeIfNeeded);
+
+  /* --- Shared Right-Sidebar Coordinator (Prevents Side Dock & Style Linter Collision) --- */
+  var rightPaneOwner = null;
+  var rightPaneYieldCallbacks = {};
+
+  function registerRightPane(ownerId, onYield) {
+    rightPaneYieldCallbacks[ownerId] = onYield;
+  }
+
+  function claimRightPane(ownerId) {
+    if (rightPaneOwner && rightPaneOwner !== ownerId) {
+      var prevOwner = rightPaneOwner;
+      rightPaneOwner = ownerId;
+      if (typeof rightPaneYieldCallbacks[prevOwner] === 'function') {
+        try { rightPaneYieldCallbacks[prevOwner](ownerId); } catch (e) {}
+      }
+    } else {
+      rightPaneOwner = ownerId;
+    }
+  }
+
+  function releaseRightPane(ownerId) {
+    if (rightPaneOwner === ownerId) {
+      rightPaneOwner = null;
+    }
+  }
+
+  /* --- Toast Notification Helper --- */
+  var toastTimer = null;
+  function showToast(msg, durationMs) {
+    if (!document.body) return;
+    var el = document.getElementById(TOAST_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = TOAST_ID;
+      markUI(el);
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.display = 'flex';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.style.display = 'none';
+    }, durationMs || 2600);
+  }
+
+  /* --- Feature Toggle Bus & Module Loader --- */
+  var featureToggleListeners = {};
+  var bundleLoadState = {}; // { [bundleKey]: { status: 'idle'|'loading'|'loaded'|'error', ms: number, error: string, promise: Promise } }
+  var needsReload = false;
+
+  function isEnabled(featureId) {
+    return !!(config[DEVICE_KEY] && config[DEVICE_KEY][featureId]);
+  }
+
+  function resolveBaseUrl() {
+    if (config.channel === 'test') {
+      if (config.testBaseUrl && config.testBaseUrl.trim()) {
+        return config.testBaseUrl.trim().replace(/\/?$/, '/');
+      }
+      /* Auto-swap @main -> @test on jsDelivr or /main/ -> /test/ on raw.githubusercontent */
+      if (/@main\b/i.test(DETECTED_BASE_URL)) {
+        return DETECTED_BASE_URL.replace(/@main\b/i, '@test');
+      }
+      if (/\/main\//i.test(DETECTED_BASE_URL)) {
+        return DETECTED_BASE_URL.replace(/\/main\//i, '/test/');
+      }
+    }
+    if (config.customBaseUrl && config.customBaseUrl.trim()) {
+      return config.customBaseUrl.trim().replace(/\/?$/, '/');
+    }
+    return DETECTED_BASE_URL;
+  }
+
+  function resolveModuleUrl(meta) {
+    if (config.customModuleUrls && config.customModuleUrls[meta.bundle]) {
+      return config.customModuleUrls[meta.bundle];
+    }
+    var base = resolveBaseUrl();
+    if (!base) return meta.file;
+    return base + meta.file;
+  }
+
+  function loadBundle(bundleKey) {
+    var meta = MODULE_META.find(function (m) { return m.bundle === bundleKey || m.id === bundleKey; });
+    if (!meta) return Promise.reject(new Error('Unknown module: ' + bundleKey));
+    var key = meta.bundle;
+
+    if (bundleLoadState[key] && bundleLoadState[key].promise) {
+      return bundleLoadState[key].promise;
+    }
+
+    var url = resolveModuleUrl(meta);
+    var t0 = Date.now();
+    var entry = { status: 'loading', ms: 0, error: '', url: url, promise: null };
+    bundleLoadState[key] = entry;
+    renderHubPanelIfOpen();
+
+    entry.promise = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = url;
+      script.async = true;
+      script.setAttribute('data-tm-ui', '1');
+      script.setAttribute('data-tm-bundle', key);
+      script.onload = function () {
+        entry.status = 'loaded';
+        entry.ms = Date.now() - t0;
+        renderHubPanelIfOpen();
+        resolve(entry);
+      };
+      script.onerror = function () {
+        entry.status = 'error';
+        entry.ms = Date.now() - t0;
+        entry.error = 'Failed to load ' + url;
+        entry.promise = null;
+        renderHubPanelIfOpen();
+        reject(new Error(entry.error));
+      };
+      (document.head || document.documentElement).appendChild(script);
+    });
+
+    return entry.promise;
+  }
+
+  function setFeatureEnabled(featureId, enabled) {
+    var meta = MODULE_META.find(function (m) { return m.id === featureId; });
+    if (!meta) return;
+    var nextVal = !!enabled;
+    var prevVal = isEnabled(featureId);
+    if (prevVal === nextVal) return;
+
+    config[DEVICE_KEY][featureId] = nextVal;
+    saveConfig();
+
+    /* Notify live listener if registered */
+    if (typeof featureToggleListeners[featureId] === 'function') {
+      try { featureToggleListeners[featureId](nextVal); } catch (e) {}
+    }
+
+    if (nextVal) {
+      /* Load module immediately if non-lazy (or ensure launcher button shows for lazy ones) */
+      if (!meta.lazy) {
+        loadBundle(meta.bundle).catch(function (err) {
+          showToast('Could not load ' + meta.label + ': ' + err.message, 4000);
+        });
+      }
+      if (featureId === 'docxExporter') syncLazyDocxButton();
+    } else {
+      if (featureId === 'docxExporter') syncLazyDocxButton();
+      if (!meta.instant && bundleLoadState[meta.bundle] && bundleLoadState[meta.bundle].status === 'loaded') {
+        needsReload = true;
+      }
+    }
+    renderHubPanelIfOpen();
+  }
+
+  function onFeatureToggle(featureId, fn) {
+    featureToggleListeners[featureId] = fn;
+  }
+
+  function applyPreset(presetKey) {
+    var preset = PRESETS[presetKey];
+    if (!preset) return;
+    Object.keys(preset.flags).forEach(function (fid) {
+      var val = preset.flags[fid];
+      if (DEVICE_KEY === 'mobile' && (fid === 'sideDock' || fid === 'docxExporter')) {
+        val = false;
+      }
+      setFeatureEnabled(fid, val);
+    });
+    if (preset.readMode) {
+      localStorage.setItem('tm_turn_read_mode_v2', '1');
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
+        window.TMTurnFolder.setReadMode(true);
+      }
+    } else if (presetKey === 'drafting' || presetKey === 'polishing') {
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
+        window.TMTurnFolder.setReadMode(false);
+      }
+    }
+    showToast('Switched to ' + preset.label + (needsReload ? ' — click Reload to unload heavy modules' : ''), 2800);
+    renderHubPanelIfOpen();
+  }
+
+  /* --- Shared Styles & Dock UI --- */
+  var HUB_CSS = [
+    '#' + DOCK_ID + ' { position: fixed; top: 10px; right: 62px; z-index: 9500; display: inline-flex; align-items: center; gap: 5px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }',
+    '@media (max-width: 899px) { #' + DOCK_ID + ' { top: 8px; right: 54px; gap: 4px; } }',
+    '.tm-hub-pill-btn { height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.16); background: rgba(24,24,27,0.92); color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; backdrop-filter: blur(6px); transition: background-color 0.14s, border-color 0.14s; white-space: nowrap; }',
+    '.tm-hub-pill-btn:hover { background: #27272a; border-color: rgba(255,255,255,0.32); }',
+    '.tm-hub-pill-btn.active { background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.6); color: #7dd3fc; }',
+    '.tm-hub-pill-btn.sky { border-color: rgba(56,189,248,0.38); color: #7dd3fc; }',
+    '.tm-hub-pill-btn.emerald { border-color: rgba(52,211,153,0.42); color: #6ee7b7; }',
+    '#' + PANEL_ID + ' { position: fixed; top: 48px; right: 16px; width: 370px; max-width: calc(100vw - 24px); max-height: calc(100vh - 70px); overflow-y: auto; z-index: 10020; background: #141418; border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,0.78); color: #f4f4f5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; display: none; flex-direction: column; }',
+    '#' + PANEL_ID + '.open { display: flex; }',
+    '.tm-hub-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03); }',
+    '.tm-hub-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }',
+    '.tm-hub-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #a1a1aa; margin-bottom: 4px; }',
+    '.tm-hub-presets { display: flex; flex-wrap: wrap; gap: 5px; }',
+    '.tm-hub-preset-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: #27272a; color: #e4e4e7; font-size: 11px; font-weight: 600; cursor: pointer; }',
+    '.tm-hub-preset-btn:hover { background: #3f3f46; border-color: rgba(56,189,248,0.45); color: #fff; }',
+    '.tm-hub-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 8px; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); }',
+    '.tm-hub-row-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }',
+    '.tm-hub-row-title { font-weight: 600; color: #f4f4f5; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }',
+    '.tm-hub-row-desc { font-size: 10.5px; color: #a1a1aa; }',
+    '.tm-hub-tag { font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); }',
+    '.tm-hub-tag.loaded { background: rgba(52,211,153,0.14); color: #6ee7b7; border-color: rgba(52,211,153,0.32); }',
+    '.tm-hub-tag.err { background: rgba(248,113,113,0.16); color: #fca5a5; border-color: rgba(248,113,113,0.4); }',
+    '.tm-hub-switch { position: relative; width: 34px; height: 19px; flex-shrink: 0; }',
+    '.tm-hub-switch input { opacity: 0; width: 0; height: 0; }',
+    '.tm-hub-slider { position: absolute; cursor: pointer; inset: 0; background: #3f3f46; border-radius: 999px; transition: 0.16s; }',
+    '.tm-hub-slider::before { content: ""; position: absolute; height: 13px; width: 13px; left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: 0.16s; }',
+    '.tm-hub-switch input:checked + .tm-hub-slider { background: #0284c7; }',
+    '.tm-hub-switch input:checked + .tm-hub-slider::before { transform: translateX(15px); }',
+    '.tm-hub-reload-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; background: rgba(245,158,11,0.14); border: 1px solid rgba(251,191,36,0.45); color: #fde68a; font-size: 11px; font-weight: 600; }',
+    '.tm-hub-adv { border-top: 1px solid rgba(255,255,255,0.1); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }',
+    '.tm-hub-input { width: 100%; box-sizing: border-box; padding: 5px 7px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: #09090b; color: #e4e4e7; font-size: 11px; }',
+    '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }'
+  ].join('\n');
+
+  function ensureHubStyle() {
+    if (!document.head || document.getElementById(STYLE_ID)) return;
+    var s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = HUB_CSS;
+    markUI(s);
+    document.head.appendChild(s);
+  }
+
+  /* Dock container where Hub & modules place clean, non-overlapping buttons */
+  var dockButtons = {};
+  function ensureDock() {
+    if (!document.body) return null;
+    ensureHubStyle();
+    var dock = document.getElementById(DOCK_ID);
+    if (!dock) {
+      dock = document.createElement('div');
+      dock.id = DOCK_ID;
+      markUI(dock);
+      document.body.appendChild(dock);
+    }
+    if (!document.getElementById('tm-hub-toggle-btn')) {
+      var hubBtn = document.createElement('button');
+      hubBtn.id = 'tm-hub-toggle-btn';
+      hubBtn.type = 'button';
+      hubBtn.className = 'tm-hub-pill-btn';
+      hubBtn.title = 'TypingMind Story Suite — Extension Hub';
+      hubBtn.textContent = '🧩';
+      hubBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        toggleHubPanel();
+      });
+      dock.appendChild(hubBtn);
+    }
+    return dock;
+  }
+
+  function registerDockButton(id, opts) {
+    var dock = ensureDock();
+    if (!dock) return null;
+    var existing = document.getElementById(id);
+    if (existing) existing.remove();
+
+    var btn = document.createElement('button');
+    btn.id = id;
+    btn.type = 'button';
+    btn.className = 'tm-hub-pill-btn' + (opts.variant ? (' ' + opts.variant) : '');
+    btn.textContent = opts.label || '';
+    if (opts.title) btn.title = opts.title;
+    btn.dataset.order = String(opts.order || 50);
+    if (opts.onClick) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        opts.onClick(e, btn);
+      });
+    }
+    markUI(btn);
+    dockButtons[id] = btn;
+
+    /* Insert before Hub toggle button, sorted by order */
+    var hubBtn = document.getElementById('tm-hub-toggle-btn');
+    var inserted = false;
+    var children = Array.from(dock.children);
+    for (var i = 0; i < children.length; i++) {
+      var c = children[i];
+      if (c === hubBtn) break;
+      if (parseInt(c.dataset.order || '50', 10) > parseInt(btn.dataset.order, 10)) {
+        dock.insertBefore(btn, c);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) {
+      dock.insertBefore(btn, hubBtn || null);
+    }
+    return btn;
+  }
+
+  function removeDockButton(id) {
+    var el = document.getElementById(id);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    delete dockButtons[id];
+  }
+
+  /* Lazy-load trigger for Word (.docx) Exporter (88 KB only downloads when clicked!) */
+  function syncLazyDocxButton() {
+    var btnId = 'tm-hub-lazy-docx-btn';
+    if (!isEnabled('docxExporter') || isMobileDevice()) {
+      removeDockButton(btnId);
+      return;
+    }
+    if (document.getElementById(btnId)) return;
+    registerDockButton(btnId, {
+      label: '📄 .docx',
+      title: 'Word (.docx) Export Manager (loads on demand)',
+      variant: 'sky',
+      order: 80,
+      onClick: function (_e, btn) {
+        if (window.TMDocxExporter && typeof window.TMDocxExporter.open === 'function') {
+          window.TMDocxExporter.open();
+          return;
+        }
+        var prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '⏳ .docx...';
+        loadBundle('docxExporter').then(function () {
+          btn.disabled = false;
+          btn.textContent = prev;
+          if (window.TMDocxExporter && typeof window.TMDocxExporter.open === 'function') {
+            window.TMDocxExporter.open();
+          }
+        }).catch(function (err) {
+          btn.disabled = false;
+          btn.textContent = prev;
+          showToast('Could not load Word Exporter: ' + err.message, 4000);
+        });
+      }
+    });
+  }
+
+  /* --- Hub Panel UI --- */
+  function ensureHubPanel() {
+    if (!document.body) return null;
+    var panel = document.getElementById(PANEL_ID);
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = PANEL_ID;
+      markUI(panel);
+      document.body.appendChild(panel);
+      document.addEventListener('click', function (e) {
+        var hubBtn = document.getElementById('tm-hub-toggle-btn');
+        if (!panel.classList.contains('open')) return;
+        if (!panel.contains(e.target) && (!hubBtn || !hubBtn.contains(e.target))) {
+          panel.classList.remove('open');
+          if (hubBtn) hubBtn.classList.remove('active');
+        }
+      });
+    }
+    return panel;
+  }
+
+  function renderHubPanel() {
+    var panel = ensureHubPanel();
+    if (!panel) return;
+    panel.innerHTML = '';
+
+    var head = document.createElement('div');
+    head.className = 'tm-hub-head';
+    var titleWrap = document.createElement('div');
+    titleWrap.innerHTML =
+      '<strong style="font-size:13px;">🧩 Story Suite Hub</strong> ' +
+      '<span style="font-size:10.5px;color:#7dd3fc;">v' + VERSION + ' • ' + (DEVICE_KEY === 'mobile' ? '📱 Mobile' : '🖥️ Desktop') + '</span>';
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'tm-hub-preset-btn';
+    closeBtn.textContent = '✕';
+    closeBtn.onclick = function () {
+      panel.classList.remove('open');
+      var hb = document.getElementById('tm-hub-toggle-btn');
+      if (hb) hb.classList.remove('active');
+    };
+    head.appendChild(titleWrap);
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    var body = document.createElement('div');
+    body.className = 'tm-hub-body';
+
+    if (needsReload) {
+      var reloadBar = document.createElement('div');
+      reloadBar.className = 'tm-hub-reload-bar';
+      var rTxt = document.createElement('span');
+      rTxt.textContent = 'Refresh page to fully unload switched-off modules.';
+      var rBtn = document.createElement('button');
+      rBtn.type = 'button';
+      rBtn.className = 'tm-hub-preset-btn';
+      rBtn.textContent = '↻ Reload Now';
+      rBtn.onclick = function () { window.location.reload(); };
+      reloadBar.appendChild(rTxt);
+      reloadBar.appendChild(rBtn);
+      body.appendChild(reloadBar);
+    }
+
+    /* Presets */
+    var presetSec = document.createElement('div');
+    var pTitle = document.createElement('div');
+    pTitle.className = 'tm-hub-section-title';
+    pTitle.textContent = '1-Click Workflow Modes';
+    presetSec.appendChild(pTitle);
+
+    var pWrap = document.createElement('div');
+    pWrap.className = 'tm-hub-presets';
+    Object.keys(PRESETS).forEach(function (k) {
+      var pr = PRESETS[k];
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tm-hub-preset-btn';
+      b.textContent = pr.label;
+      b.title = pr.desc;
+      b.onclick = function () { applyPreset(k); };
+      pWrap.appendChild(b);
+    });
+    presetSec.appendChild(pWrap);
+    body.appendChild(presetSec);
+
+    /* Individual Module Switches */
+    var modSec = document.createElement('div');
+    var mTitle = document.createElement('div');
+    mTitle.className = 'tm-hub-section-title';
+    mTitle.textContent = 'Modules (' + (DEVICE_KEY === 'mobile' ? 'Mobile Profile' : 'Desktop Profile') + ')';
+    modSec.appendChild(mTitle);
+
+    var listWrap = document.createElement('div');
+    listWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
+
+    MODULE_META.forEach(function (m) {
+      var row = document.createElement('div');
+      row.className = 'tm-hub-row';
+
+      var info = document.createElement('div');
+      info.className = 'tm-hub-row-info';
+
+      var tLine = document.createElement('div');
+      tLine.className = 'tm-hub-row-title';
+      var nameSpan = document.createElement('span');
+      nameSpan.textContent = m.label;
+      tLine.appendChild(nameSpan);
+
+      var st = bundleLoadState[m.bundle];
+      if (st && st.status === 'loaded') {
+        var tag = document.createElement('span');
+        tag.className = 'tm-hub-tag loaded';
+        tag.textContent = 'Loaded (' + st.ms + 'ms)';
+        tLine.appendChild(tag);
+      } else if (st && st.status === 'error') {
+        var errTag = document.createElement('span');
+        errTag.className = 'tm-hub-tag err';
+        errTag.textContent = 'Load Error';
+        errTag.title = st.error;
+        tLine.appendChild(errTag);
+      } else if (m.lazy && isEnabled(m.id)) {
+        var lazyTag = document.createElement('span');
+        lazyTag.className = 'tm-hub-tag';
+        lazyTag.textContent = 'On-Demand';
+        tLine.appendChild(lazyTag);
+      }
+
+      var desc = document.createElement('div');
+      desc.className = 'tm-hub-row-desc';
+      desc.textContent = m.desc;
+
+      info.appendChild(tLine);
+      info.appendChild(desc);
+
+      var sw = document.createElement('label');
+      sw.className = 'tm-hub-switch';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = isEnabled(m.id);
+      cb.onchange = function () { setFeatureEnabled(m.id, cb.checked); };
+      var sl = document.createElement('span');
+      sl.className = 'tm-hub-slider';
+      sw.appendChild(cb);
+      sw.appendChild(sl);
+
+      row.appendChild(info);
+      row.appendChild(sw);
+      listWrap.appendChild(row);
+    });
+    modSec.appendChild(listWrap);
+    body.appendChild(modSec);
+
+    /* Channel & Hosting Settings (Collapsible) */
+    var details = document.createElement('details');
+    details.className = 'tm-hub-adv';
+    var sum = document.createElement('summary');
+    sum.style.cssText = 'cursor:pointer;color:#a1a1aa;font-weight:600;font-size:11px;';
+    sum.textContent = '⚙️ Channel & Hosting Settings (' + (config.channel === 'test' ? 'Test' : 'Stable') + ')';
+    details.appendChild(sum);
+
+    var chRow = document.createElement('div');
+    chRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:6px;';
+    var stableBtn = document.createElement('button');
+    stableBtn.type = 'button';
+    stableBtn.className = 'tm-hub-preset-btn';
+    stableBtn.textContent = (config.channel === 'stable' ? '● ' : '') + 'Stable';
+    stableBtn.onclick = function () {
+      config.channel = 'stable';
+      saveConfig();
+      needsReload = true;
+      renderHubPanel();
+    };
+    var testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'tm-hub-preset-btn';
+    testBtn.textContent = (config.channel === 'test' ? '● ' : '') + 'Test / Beta';
+    testBtn.onclick = function () {
+      config.channel = 'test';
+      saveConfig();
+      needsReload = true;
+      renderHubPanel();
+    };
+    chRow.appendChild(stableBtn);
+    chRow.appendChild(testBtn);
+    details.appendChild(chRow);
+
+    var baseInfo = document.createElement('div');
+    baseInfo.style.cssText = 'font-size:10px;color:#71717a;word-break:break-all;';
+    baseInfo.textContent = 'Active folder: ' + (resolveBaseUrl() || '(relative / local)');
+    details.appendChild(baseInfo);
+
+    var testUrlInput = document.createElement('input');
+    testUrlInput.type = 'text';
+    testUrlInput.className = 'tm-hub-input';
+    testUrlInput.placeholder = 'Optional Test Channel Base URL (blank = auto @test branch)';
+    testUrlInput.value = config.testBaseUrl || '';
+    testUrlInput.onchange = function () {
+      config.testBaseUrl = testUrlInput.value.trim();
+      saveConfig();
+      if (config.channel === 'test') needsReload = true;
+      renderHubPanel();
+    };
+    details.appendChild(testUrlInput);
+
+    body.appendChild(details);
+    panel.appendChild(body);
+  }
+
+  function renderHubPanelIfOpen() {
+    var panel = document.getElementById(PANEL_ID);
+    if (panel && panel.classList.contains('open')) {
+      renderHubPanel();
+    }
+  }
+
+  function toggleHubPanel() {
+    var panel = ensureHubPanel();
+    if (!panel) return;
+    var opening = !panel.classList.contains('open');
+    if (opening) renderHubPanel();
+    panel.classList.toggle('open', opening);
+    var hb = document.getElementById('tm-hub-toggle-btn');
+    if (hb) hb.classList.toggle('active', opening);
+  }
+
+  /* --- Public TMCore API --- */
+  window.TMCore = {
+    _version: VERSION,
+    isMobile: isMobileDevice,
+    deviceKey: DEVICE_KEY,
+    isEnabled: isEnabled,
+    setFeatureEnabled: setFeatureEnabled,
+    onFeatureToggle: onFeatureToggle,
+    applyPreset: applyPreset,
+    loadBundle: loadBundle,
+    markUI: markUI,
+    isInsideTMUI: isInsideTMUI,
+    stripExtensionNodes: stripExtensionNodes,
+    getCleanText: getCleanText,
+    getChatKey: getChatKey,
+    getLegacyThreadKey: getLegacyThreadKey,
+    isPatchPromptText: isPatchPromptText,
+    buildQuickEditPrompt: buildQuickEditPrompt,
+    insertIntoComposer: insertIntoComposer,
+    getChatRoot: getChatRoot,
+    getAssistantBlocks: getAssistantBlocks,
+    getUserBlocks: getUserBlocks,
+    isAIStreaming: isAIStreaming,
+    onDomChange: onDomChange,
+    offDomChange: offDomChange,
+    onChatChange: onChatChange,
+    offChatChange: offChatChange,
+    registerRightPane: registerRightPane,
+    claimRightPane: claimRightPane,
+    releaseRightPane: releaseRightPane,
+    registerDockButton: registerDockButton,
+    removeDockButton: removeDockButton,
+    showToast: showToast,
+    toggleHub: toggleHubPanel,
+    /* Helper for Style Linter to lazy-load Style Studio when drawer opens */
+    ensureStyleStudioLoaded: function () {
+      if (!isEnabled('styleStudio')) return Promise.resolve(null);
+      return loadBundle('styleStudio');
+    },
+    /* Helper to ask Model Ledger what model wrote a turn (returns '' if unavailable) */
+    getModelForTurn: function (turnNumber, pageNum) {
+      if (window.TMPageModelLedger && typeof window.TMPageModelLedger.getModelForTurn === 'function') {
+        return window.TMPageModelLedger.getModelForTurn(turnNumber, pageNum);
+      }
+      return '';
+    }
+  };
+
+  /* --- Boot Enabled Non-Lazy Modules --- */
+  function bootEnabledModules() {
+    ensureDock();
+    syncLazyDocxButton();
+
+    var bundlesToLoad = {};
+    MODULE_META.forEach(function (m) {
+      if (isEnabled(m.id) && !m.lazy) {
+        bundlesToLoad[m.bundle] = true;
+      }
+    });
+
+    Object.keys(bundlesToLoad).forEach(function (bKey) {
+      loadBundle(bKey).catch(function () {});
+    });
+  }
+
+  /* Keep dock alive if TypingMind re-renders body */
+  onDomChange('tm-core-dock', function () {
+    ensureDock();
+    syncLazyDocxButton();
+  }, { debounce: 400, pauseDuringStream: true });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootEnabledModules);
+  } else {
+    bootEnabledModules();
+  }
+})();
