@@ -721,7 +721,7 @@
   /* --- Shared Stylesheet (Wider Drag-Resizable Desktop Popup + Mobile Half-Screen Sheet) --- */
   var sharedCSS = [
     '#' + TOOLBAR_BTN_ID + ', #' + MOBILE_NOTE_BTN_ID + ', #' + MOBILE_PEEK_BTN_ID + ' { position: fixed; height: 32px; padding: 0 8px; border-radius: 8px; background: #18181b; border: 1px solid rgba(255,255,255,0.22); color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; z-index: 60; box-shadow: 0 2px 8px rgba(0,0,0,0.45); transition: background-color 0.15s, border-color 0.15s; white-space: nowrap; }',
-    '#tm-core-composer-dock #' + TOOLBAR_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_NOTE_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_PEEK_BTN_ID + ' { position: static !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; height: 30px; box-shadow: none; }',
+    '#tm-core-composer-dock #' + TOOLBAR_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_NOTE_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_PEEK_BTN_ID + ' { position: static !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; height: 30px; box-shadow: none; display: inline-flex !important; }',
     '#' + TOOLBAR_BTN_ID + ':hover { background: #27272a; border-color: rgba(255,255,255,0.35); }',
     '#' + MOBILE_NOTE_BTN_ID + ' { border-color: rgba(248, 113, 113, 0.55); color: #fca5a5; display: none; }',
     '#' + MOBILE_NOTE_BTN_ID + ':hover, #' + MOBILE_NOTE_BTN_ID + ':active { background: rgba(239, 68, 68, 0.26); }',
@@ -3480,8 +3480,15 @@ function stripExistingPatchFromPromptText(text) {
     }
 
     if (window.TMCore && typeof window.TMCore.registerComposerButton === 'function') {
-      /* Mount all Style Linter controls natively on the bottom composer bar, directly left of "+ New chat" */
-      if (isMobileOrTouch()) {
+      /* Smart device/viewport rules:
+         - Desktop (>=900px non-mobile): Eye + Linter (NO Note This; highlight popup works automatically)
+         - Mobile Unfolded (>=520px): Note This + Eye + Linter
+         - Mobile Narrow/Folded (<520px): Note This + Eye (Linter hidden to save space; openable from Hub) */
+      var isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+      var showNoteBtn = isMobileUA || window.innerWidth < 900;
+      var hideLinterOnNarrow = window.innerWidth < 520;
+
+      if (showNoteBtn) {
         if (!document.getElementById(MOBILE_NOTE_BTN_ID)) {
           window.TMCore.registerComposerButton(MOBILE_NOTE_BTN_ID, {
             label: window.innerWidth < 960 ? '🚫' : '🚫 Note This',
@@ -3491,25 +3498,36 @@ function stripExistingPatchFromPromptText(text) {
             onMouseDown: triggerMobileNote,
             onTouchStart: triggerMobileNote
           });
+        } else {
+          var existingNote = document.getElementById(MOBILE_NOTE_BTN_ID);
+          existingNote.textContent = window.innerWidth < 960 ? '🚫' : '🚫 Note This';
         }
-        if (!document.getElementById(MOBILE_PEEK_BTN_ID)) {
-          window.TMCore.registerComposerButton(MOBILE_PEEK_BTN_ID, {
-            label: '👁️',
-            title: 'Toggle inline offence highlights in thread without opening the menu',
-            variant: 'icon-only',
-            order: 20,
-            onClick: triggerPeek
+      } else {
+        window.TMCore.removeComposerButton(MOBILE_NOTE_BTN_ID);
+      }
+
+      if (!document.getElementById(MOBILE_PEEK_BTN_ID)) {
+        window.TMCore.registerComposerButton(MOBILE_PEEK_BTN_ID, {
+          label: '👁️',
+          title: 'Toggle inline offence highlights in thread without opening the menu',
+          variant: 'icon-only',
+          order: 20,
+          onClick: triggerPeek
+        });
+      }
+
+      if (!hideLinterOnNarrow) {
+        if (!document.getElementById(TOOLBAR_BTN_ID)) {
+          window.TMCore.registerComposerButton(TOOLBAR_BTN_ID, {
+            label: '🧹 Linter',
+            title: 'Open Style Linter & Auto-Patcher',
+            order: 30,
+            onClick: toggleLinterDrawer
           });
         }
-      }
-      if (!document.getElementById(TOOLBAR_BTN_ID)) {
-        window.TMCore.registerComposerButton(TOOLBAR_BTN_ID, {
-          label: '🧹 Linter',
-          title: 'Open Style Linter & Auto-Patcher',
-          order: 30,
-          onClick: toggleLinterDrawer
-        });
         updateToolbarBadgeTextOnly(document.getElementById(TOOLBAR_BTN_ID));
+      } else {
+        window.TMCore.removeComposerButton(TOOLBAR_BTN_ID);
       }
     } else {
       if (!document.getElementById(MOBILE_NOTE_BTN_ID)) {
@@ -3612,6 +3630,21 @@ function stripExistingPatchFromPromptText(text) {
     saveAllState: saveAllState,
     renderAllTargets: renderAllTargets,
     updateToolbarBadge: updateToolbarBadge,
+    openDrawer: function () {
+      ensureToolbarAndDrawer();
+      var dw = document.getElementById(DRAWER_ID);
+      if (dw && !dw.classList.contains('open')) {
+        dw.classList.add('open');
+        applyDrawerLayout();
+        if (window.TMCore && typeof window.TMCore.ensureStyleStudioLoaded === 'function') {
+          window.TMCore.ensureStyleStudioLoaded().then(function () { renderAllTargets(); }).catch(function () {});
+        }
+        loadLargeDocsFromIDB(function () {
+          invalidateScanCache();
+          renderDrawer(true);
+        });
+      }
+    },
     onSync: function (fn) { if (typeof fn === 'function') extraSyncListeners.push(fn); },
     registerTab: function (tabDef) {
       if (!tabDef || !tabDef.id) return;
@@ -3640,7 +3673,8 @@ function stripExistingPatchFromPromptText(text) {
 
   if (window.TMCore && typeof window.TMCore.onDomChange === 'function') {
     window.TMCore.onDomChange('tm-style-linter-boot', function () {
-      if (!document.getElementById(TOOLBAR_BTN_ID) || !document.getElementById(DRAWER_ID) || !document.getElementById(STYLE_ID)) {
+      var wantLinterBtn = window.innerWidth >= 520;
+      if ((wantLinterBtn && !document.getElementById(TOOLBAR_BTN_ID)) || !document.getElementById(MOBILE_PEEK_BTN_ID) || !document.getElementById(DRAWER_ID) || !document.getElementById(STYLE_ID)) {
         boot();
       }
     }, { debounce: 450, pauseDuringStream: true });

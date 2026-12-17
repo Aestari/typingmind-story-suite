@@ -41,8 +41,9 @@
   var pendingClientY = 0;
 
   function clampWidth(w) {
-    var maxAllowed = Math.max(MIN_SIDE_WIDTH, Math.floor(window.innerWidth * 0.58));
-    return Math.min(Math.max(w, MIN_SIDE_WIDTH), maxAllowed);
+    var minW = window.innerWidth < 900 ? 280 : MIN_SIDE_WIDTH;
+    var maxAllowed = Math.max(minW, Math.floor(window.innerWidth * 0.58));
+    return Math.min(Math.max(w, minW), maxAllowed);
   }
 
   function clampRefHeight(h) {
@@ -377,7 +378,8 @@
   }
 
   function applyDockState() {
-    var active = moduleEnabled && isSideMode && window.innerWidth >= MIN_VIEWPORT_WIDTH;
+    var onChat = !Core || typeof Core.isChatPageVisible !== 'function' || Core.isChatPageVisible();
+    var active = moduleEnabled && isSideMode && onChat && window.innerWidth >= MIN_VIEWPORT_WIDTH;
     if (document.body) {
       document.body.classList.toggle(DOCK_ACTIVE_CLASS, active);
     }
@@ -451,13 +453,13 @@
     if (Core) {
       if (moduleEnabled) {
         Core.onDomChange('tm-side-dock', function () {
-          if (isSideMode) {
-            tagInputPane();
-            refreshRefBody();
-          }
-          syncDockButton();
-        }, { debounce: 350, pauseDuringStream: true });
-        Core.onChatChange('tm-side-dock', refreshRefBody);
+          applyDockState();
+          if (isSideMode) refreshRefBody();
+        }, { debounce: 320, pauseDuringStream: true });
+        Core.onChatChange('tm-side-dock', function () {
+          applyDockState();
+          refreshRefBody();
+        });
       } else {
         Core.offDomChange('tm-side-dock');
         Core.offChatChange('tm-side-dock');

@@ -14,8 +14,9 @@
     return;
   }
 
-  var VERSION = '2.0.1';
+  var VERSION = '2.0.2';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
+  var BUST_KEY = 'tm_suite_bust_ts';
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
   var COMPOSER_DOCK_ID = 'tm-core-composer-dock';
@@ -23,6 +24,16 @@
   var TOAST_ID = 'tm-core-hub-toast';
 
   var DEFAULT_BASE_URL = 'https://aestari.github.io/typingmind-story-suite/';
+
+  /* Clean temporary _tm_r cache-bust param out of the URL bar after a Hard Refresh */
+  try {
+    if (window.location.search && window.location.search.indexOf('_tm_r=') !== -1 && window.history && window.history.replaceState) {
+      var cleanedSearch = window.location.search
+        .replace(/([?&])_tm_r=\d+(&?)/g, function (_m, p1, p2) { return p1 === '?' && p2 ? '?' : (p2 ? p1 : ''); })
+        .replace(/\?$/, '');
+      window.history.replaceState(null, '', window.location.pathname + cleanedSearch + window.location.hash);
+    }
+  } catch (e) {}
 
   /* Capture base URL from the script tag that loaded tm-core-hub.js (with safe fallback if TypingMind runs it inline) */
   var DETECTED_BASE_URL = (function () {
@@ -89,11 +100,11 @@
       file: 'modules/tm-side-dock.js',
       bundle: 'sideDock',
       label: 'Side Writer Dock',
-      desc: 'Split-screen prompt box & Latest Output panel',
+      desc: 'Split-screen prompt box & Latest Output panel (auto-shows on ≥640px)',
       instant: true,
       lazy: false,
       desktopDefault: true,
-      mobileDefault: false
+      mobileDefault: true
     },
     {
       id: 'modelLedger',
@@ -269,6 +280,14 @@
     if (!saved) return def;
     def.desktop = Object.assign(def.desktop, saved.desktop || {});
     def.mobile = Object.assign(def.mobile, saved.mobile || {});
+    /* One-time migration for foldable phones: enable sideDock on mobile profile so unfolded mode shows ◫ */
+    if (!saved._v202FoldableSideDock) {
+      def.mobile.sideDock = true;
+      def._v202FoldableSideDock = true;
+      saveJson(CFG_KEY, def);
+    } else {
+      def._v202FoldableSideDock = true;
+    }
     def.channel = saved.channel === 'test' ? 'test' : 'stable';
     def.customBaseUrl = typeof saved.customBaseUrl === 'string' ? saved.customBaseUrl : '';
     def.testBaseUrl = typeof saved.testBaseUrl === 'string' ? saved.testBaseUrl : '';
@@ -643,7 +662,44 @@
       rawUrl = base ? (base + meta.file) : meta.file;
     }
     var sep = rawUrl.indexOf('?') === -1 ? '?' : '&';
-    return rawUrl + sep + 'v=' + encodeURIComponent(VERSION);
+    var bustTs = '';
+    try { bustTs = localStorage.getItem(BUST_KEY) || ''; } catch (e) {}
+    return rawUrl + sep + 'v=' + encodeURIComponent(VERSION) + (bustTs ? ('&t=' + encodeURIComponent(bustTs)) : '');
+  }
+
+  function hardRefreshSuite() {
+    var now = String(Date.now());
+    try { localStorage.setItem(BUST_KEY, now); } catch (e) {}
+    showToast('🔄 Clearing cache & reloading latest suite...', 2500);
+
+    var doReload = function () {
+      var search = (window.location.search || '').replace(/([?&])_tm_r=\d+(&?)/g, function (_m, p1, p2) {
+        return p1 === '?' && p2 ? '?' : (p2 ? p1 : '');
+      }).replace(/\?$/, '');
+      var sep = search ? '&' : '?';
+      window.location.replace(window.location.pathname + search + sep + '_tm_r=' + now + (window.location.hash || ''));
+    };
+
+    try {
+      if (window.caches && typeof window.caches.keys === 'function') {
+        window.caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) {
+            return window.caches.open(k).then(function (cache) {
+              return cache.keys().then(function (reqs) {
+                return Promise.all(reqs.map(function (req) {
+                  if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter/i.test(req.url)) {
+                    return cache.delete(req);
+                  }
+                  return null;
+                }));
+              });
+            }).catch(function () {});
+          }));
+        }).then(doReload, doReload);
+        return;
+      }
+    } catch (e) {}
+    setTimeout(doReload, 80);
   }
 
   function loadBundle(bundleKey) {
@@ -728,7 +784,7 @@
     if (!preset) return;
     Object.keys(preset.flags).forEach(function (fid) {
       var val = preset.flags[fid];
-      if (DEVICE_KEY === 'mobile' && (fid === 'sideDock' || fid === 'docxExporter')) {
+      if (DEVICE_KEY === 'mobile' && fid === 'docxExporter') {
         val = false;
       }
       setFeatureEnabled(fid, val);
@@ -797,29 +853,74 @@
     document.head.appendChild(s);
   }
 
-  /* Top-right Header Dock (ONLY .docx + 🧩 Hub — mounted cleanly to the left of Chapters/Minimap so it never overlaps TypingMind icons) */
+  /* Top-right Header Dock (ONLY .docx + 🧩 Hub — strictly shown ONLY when chat header is visibly on screen) */
   var dockButtons = {};
   var composerButtons = {};
 
+  function isElVisiblyOnScreen(el) {
+    if (!el || !document.body || !document.body.contains(el)) return false;
+    if (el.offsetParent === null) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    /* Must actually be inside the visible viewport (not slid off-screen behind a mobile sidebar) */
+    if (r.right <= 4 || r.left >= window.innerWidth - 4) return false;
+    if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
+    return true;
+  }
+
+  function isMobileSidebarCoveringScreen() {
+    if (window.innerWidth >= 900) return false;
+    /* On mobile, if the chat list/sidebar search box or New chat green bar is visibly on screen, sidebar is open */
+    var sideSearch = document.querySelector('input[placeholder*="Search chats"]');
+    if (sideSearch && isElVisiblyOnScreen(sideSearch)) {
+      var sr = sideSearch.getBoundingClientRect();
+      if (sr.width > window.innerWidth * 0.45) return true;
+    }
+    return false;
+  }
+
+  function isChatPageVisible() {
+    if (isMobileSidebarCoveringScreen()) return false;
+    var headerAnchor =
+      document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
+      document.querySelector('button[data-element-id="minimap-button"]') ||
+      document.querySelector('button[data-element-id="chat-header-more-button"]');
+    if (headerAnchor && isElVisiblyOnScreen(headerAnchor)) {
+      var hr = headerAnchor.getBoundingClientRect();
+      if (hr.top < 80) return true;
+    }
+    var composerTa =
+      document.querySelector('[data-element-id="chat-space-end-part"] textarea') ||
+      document.querySelector('[data-tm-input-pane="true"] textarea');
+    if (composerTa && isElVisiblyOnScreen(composerTa)) return true;
+    return false;
+  }
+
   function mountHeaderDockPosition(dock) {
     if (!dock || !document.body) return;
+    if (isMobileSidebarCoveringScreen()) {
+      dock.style.display = 'none';
+      return;
+    }
     var anchor =
       document.getElementById('tm-ext-chapters-desktop-btn') ||
       document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
       document.querySelector('button[data-element-id="minimap-button"]') ||
       document.querySelector('button[data-element-id="chat-header-more-button"]');
 
-    if (anchor && anchor.parentElement) {
-      dock.classList.remove('tm-dock-fixed');
-      if (dock.parentElement !== anchor.parentElement || dock.nextSibling !== anchor) {
-        anchor.parentElement.insertBefore(dock, anchor);
+    if (anchor && anchor.parentElement && isElVisiblyOnScreen(anchor)) {
+      var ar = anchor.getBoundingClientRect();
+      if (ar.top < 80) {
+        dock.classList.remove('tm-dock-fixed');
+        dock.style.display = 'inline-flex';
+        if (dock.parentElement !== anchor.parentElement || dock.nextSibling !== anchor) {
+          anchor.parentElement.insertBefore(dock, anchor);
+        }
+        return;
       }
-      return;
     }
-    dock.classList.add('tm-dock-fixed');
-    if (dock.parentElement !== document.body) {
-      document.body.appendChild(dock);
-    }
+    /* Not on a visible chat page -> hide cleanly (never float over Agents / Settings / Sidebar!) */
+    dock.style.display = 'none';
   }
 
   function ensureDock() {
@@ -829,7 +930,9 @@
     if (!dock) {
       dock = document.createElement('div');
       dock.id = DOCK_ID;
+      dock.style.display = 'none';
       markUI(dock);
+      document.body.appendChild(dock);
     }
     mountHeaderDockPosition(dock);
 
@@ -849,22 +952,24 @@
     return dock;
   }
 
-  /* Bottom Composer Dock (Note This, Eye/Highlights, Linter, Side Dock — mounted directly to the left of "+ New chat") */
+  /* Bottom Composer Dock (Note This, Eye/Highlights, Linter, Side Dock — strictly shown ONLY inside a visible chat composer bar) */
   function findComposerNewChatButton() {
+    if (isMobileSidebarCoveringScreen()) return null;
     var explicit = document.querySelector('button[data-element-id="new-chat-button-in-chat-space"], button[data-element-id="new-chat-button"]');
-    if (explicit && explicit.offsetParent !== null) {
+    if (explicit && isElVisiblyOnScreen(explicit)) {
       var r0 = explicit.getBoundingClientRect();
-      if (r0.top > 60) return explicit;
+      if (r0.top > 80) return explicit;
     }
     var endPart = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
-    var scope = endPart || document;
-    var btns = scope.querySelectorAll('button');
+    if (!endPart || !isElVisiblyOnScreen(endPart)) return null;
+    var btns = endPart.querySelectorAll('button');
     for (var i = 0; i < btns.length; i++) {
       if (btns[i].closest('[data-tm-ui="1"]')) continue;
+      if (!isElVisiblyOnScreen(btns[i])) continue;
       var txt = (btns[i].textContent || '').trim();
       if (txt === 'New chat' || txt === '+ New chat') {
         var r = btns[i].getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && r.top > 60) return btns[i];
+        if (r.top > 80) return btns[i];
       }
     }
     return null;
@@ -875,15 +980,14 @@
     var nc = findComposerNewChatButton();
     if (nc && nc.parentElement) {
       cDock.classList.remove('tm-dock-fixed');
+      cDock.style.display = 'inline-flex';
       if (cDock.parentElement !== nc.parentElement || cDock.nextSibling !== nc) {
         nc.parentElement.insertBefore(cDock, nc);
       }
       return;
     }
-    cDock.classList.add('tm-dock-fixed');
-    if (cDock.parentElement !== document.body) {
-      document.body.appendChild(cDock);
-    }
+    /* Not on a visible chat composer -> hide cleanly (never float over Agents / Mobile Sidebar!) */
+    cDock.style.display = 'none';
   }
 
   function ensureComposerDock() {
@@ -893,7 +997,9 @@
     if (!cDock) {
       cDock = document.createElement('div');
       cDock.id = COMPOSER_DOCK_ID;
+      cDock.style.display = 'none';
       markUI(cDock);
+      document.body.appendChild(cDock);
     }
     mountComposerDockPosition(cDock);
     return cDock;
@@ -1035,6 +1141,17 @@
     titleWrap.innerHTML =
       '<strong style="font-size:13px;">🧩 Story Suite Hub</strong> ' +
       '<span style="font-size:10.5px;color:#7dd3fc;">v' + VERSION + ' • ' + (DEVICE_KEY === 'mobile' ? '📱 Mobile' : '🖥️ Desktop') + '</span>';
+    var headRight = document.createElement('div');
+    headRight.style.cssText = 'display:inline-flex;align-items:center;gap:5px;';
+
+    var hardRefreshBtn = document.createElement('button');
+    hardRefreshBtn.type = 'button';
+    hardRefreshBtn.className = 'tm-hub-preset-btn';
+    hardRefreshBtn.style.cssText = 'border-color:rgba(56,189,248,0.45);color:#7dd3fc;';
+    hardRefreshBtn.title = 'Clear extension cache, pull latest updates from GitHub Pages, and reload into this chat';
+    hardRefreshBtn.textContent = '🔄 Hard Refresh';
+    hardRefreshBtn.onclick = function () { hardRefreshSuite(); };
+
     var closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'tm-hub-preset-btn';
@@ -1044,8 +1161,10 @@
       var hb = document.getElementById('tm-hub-toggle-btn');
       if (hb) hb.classList.remove('active');
     };
+    headRight.appendChild(hardRefreshBtn);
+    headRight.appendChild(closeBtn);
     head.appendChild(titleWrap);
-    head.appendChild(closeBtn);
+    head.appendChild(headRight);
     panel.appendChild(head);
 
     var body = document.createElement('div');
@@ -1121,6 +1240,22 @@
     readRow.appendChild(readInfo);
     readRow.appendChild(readSw);
     body.appendChild(readRow);
+
+    /* Quick Open Linter shortcut (handy on narrow folded phones where the bottom Linter button is hidden) */
+    if (isEnabled('styleLinter') && window.TMStyleEngine && typeof window.TMStyleEngine.openDrawer === 'function') {
+      var openLinterBtn = document.createElement('button');
+      openLinterBtn.type = 'button';
+      openLinterBtn.className = 'tm-hub-preset-btn';
+      openLinterBtn.style.cssText = 'width:100%;text-align:center;padding:6px;border-color:rgba(56,189,248,0.35);color:#e0f2fe;';
+      openLinterBtn.textContent = '🧹 Open Style Linter & Guidelines Drawer';
+      openLinterBtn.onclick = function () {
+        panel.classList.remove('open');
+        var hb = document.getElementById('tm-hub-toggle-btn');
+        if (hb) hb.classList.remove('active');
+        window.TMStyleEngine.openDrawer();
+      };
+      body.appendChild(openLinterBtn);
+    }
 
     /* Individual Module Switches */
     var modSec = document.createElement('div');
@@ -1297,6 +1432,8 @@
     registerComposerButton: registerComposerButton,
     removeComposerButton: removeComposerButton,
     ensureComposerDock: ensureComposerDock,
+    isChatPageVisible: isChatPageVisible,
+    hardRefresh: hardRefreshSuite,
     showToast: showToast,
     toggleHub: toggleHubPanel,
     /* Helper for Style Linter to lazy-load Style Studio when drawer opens */
@@ -1330,12 +1467,20 @@
     });
   }
 
-  /* Keep both docks cleanly anchored if TypingMind re-renders header or composer */
-  onDomChange('tm-core-dock', function () {
+  /* Keep both docks cleanly anchored (and hidden on non-chat views / open mobile sidebar) */
+  function syncAllDocks() {
     ensureDock();
     if (Object.keys(composerButtons).length > 0) ensureComposerDock();
     syncLazyDocxButton();
-  }, { debounce: 350, pauseDuringStream: true });
+  }
+
+  onDomChange('tm-core-dock', syncAllDocks, { debounce: 260, pauseDuringStream: true });
+  onChatChange('tm-core-dock', function () { setTimeout(syncAllDocks, 120); });
+  var resizeDockTimer = null;
+  window.addEventListener('resize', function () {
+    if (resizeDockTimer) clearTimeout(resizeDockTimer);
+    resizeDockTimer = setTimeout(syncAllDocks, 100);
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bootEnabledModules);
