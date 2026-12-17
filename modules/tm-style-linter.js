@@ -1852,6 +1852,9 @@
     var uniqueBlocks = [];
     topBlocks.forEach(function (blk) {
       var txt = (blk.innerText || '').trim();
+      /* Skip Deep Critic AUDIT REPORT replies & Surgical Patch Revision replies so the Offence Catcher only flags real story prose! */
+      if (/(?:^|\n)\s*AUDIT\s+REPORT\b/i.test(txt) || (/\bTIER\s+1\s+VIOLATIONS\b/i.test(txt) && /\[P\d+\]/.test(txt))) return;
+      if (/(?:^|\n)\s*SURGICAL\s+LINE-PATCH\s+REVISIONS\b/i.test(txt)) return;
       var sig = txt.length + '::' + txt.slice(0, 80) + '::' + txt.slice(-80);
       if (seenBlockSigs[sig]) return;
       seenBlockSigs[sig] = true;
@@ -3175,8 +3178,23 @@ function stripExistingPatchFromPromptText(text) {
         }
 
         if (state.patchMode === 'branch' && window.TMBranchPatcher && typeof window.TMBranchPatcher.appendToLastPrompt === 'function') {
-          var firstGrp = payload.grouped && payload.grouped[0] ? payload.grouped[0] : payload.items[0];
-          window.TMBranchPatcher.appendToLastPrompt(firstGrp.sentenceAnchor, firstGrp.turnIndex, payload.promptText, true);
+          var grpList = payload.grouped || [];
+          var distinctTurns = {};
+          grpList.forEach(function (g) { distinctTurns[g.turnIndex] = true; });
+          var multiTurn = Object.keys(distinctTurns).length > 1;
+          var firstGrp = grpList[0] ? grpList[0] : payload.items[0];
+          var totalStoryTurns = Math.max(1, getAiMessageContainers().length);
+          var isEarlierTurn = firstGrp && typeof firstGrp.turnIndex === 'number' && firstGrp.turnIndex < (totalStoryTurns - 1);
+
+          if (multiTurn || isEarlierTurn) {
+            /* Multi-turn or earlier-turn patches must go in the bottom composer so we don't edit a mid-thread prompt and branch away later chapters! */
+            insertIntoPrompt(payload.promptText);
+            if (window.TMCore && typeof window.TMCore.showToast === 'function') {
+              window.TMCore.showToast('🩹 Loaded multi-turn patch into composer (protects later turns) — Send, then click "Patch Back to Origin"!', 3600);
+            }
+          } else {
+            window.TMBranchPatcher.appendToLastPrompt(firstGrp.sentenceAnchor, firstGrp.turnIndex, payload.promptText, true);
+          }
         } else {
           insertIntoPrompt(payload.promptText);
         }

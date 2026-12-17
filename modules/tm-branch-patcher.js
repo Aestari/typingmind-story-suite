@@ -238,12 +238,26 @@
 
   function extractTargetOriginalQuotesFromPrompt(promptText) {
     var map = {};
-    var rx = /Target\s*#(\d+)[^\n]*\n[\s\S]*?>\s*"([\s\S]*?)"/gi;
+    var rx = /Target\s*#(\d+)([^\n]*)\n[\s\S]*?>\s*["\u201c]([\s\S]*?)["\u201d]/gi;
     var m;
     while ((m = rx.exec(promptText || '')) !== null) {
-      map[parseInt(m[1], 10)] = stripTurnHeaderNoise(m[2]);
+      var num = parseInt(m[1], 10);
+      var headerExtra = m[2] || '';
+      var turnMatch = headerExtra.match(/Turn\s*#(\d+)/i);
+      map[num] = {
+        quote: stripTurnHeaderNoise(m[3]),
+        hintTurnIndex: turnMatch ? (parseInt(turnMatch[1], 10) - 1) : -1
+      };
     }
     return map;
+  }
+
+  function isDeepCriticReportBlock(respEl) {
+    if (!respEl) return false;
+    var prevText = getPrecedingPromptTextForBlock(respEl);
+    if (/strict,\s*minimalist\s+fiction\s+craft\s+critic|AUDIT REPORT|STORY REPLY TO AUDIT/i.test(prevText)) return true;
+    var ownText = stripTurnHeaderNoise(getCleanBlockText(respEl));
+    return /(?:^|\n)\s*AUDIT\s+REPORT\b/i.test(ownText) || (/\bTIER\s+1\s+VIOLATIONS\b/i.test(ownText) && /\[P\d+\]/.test(ownText));
   }
 
   function isPatchAnswerBlock(respEl) {
@@ -255,7 +269,8 @@
       return true;
     }
     var ownText = stripTurnHeaderNoise(getCleanBlockText(respEl));
-    return /(?:^|\n)\s*(?:Target\s*#\d+|Option\s*(?:#?\d+|[A-Z]))\s*:/i.test(ownText);
+    if (/(?:^|\n)\s*(?:#{1,3}\s*)?SURGICAL\s+LINE-PATCH\s+REVISIONS/i.test(ownText)) return true;
+    return /(?:^|\n)\s*\*{0,2}(?:Target\s*#\d+|Option\s*(?:#?\d+|[A-Z]))(?:\s*[:\[]|\*{0,2}\s*:)/i.test(ownText);
   }
 
   function stripHighlightFromPatchAnswerBlock(block) {
@@ -654,28 +669,31 @@
     var first = valid[0];
     var cleanFirstQuote = stripTurnHeaderNoise(first.originalQuote);
     var aiBlocks = getAssistantMessageBlocks(true);
-    var resolvedTurnIdx = resolveOriginTurnIndexForQuote(cleanFirstQuote, first.turnIndex);
+    var resolvedFirstTurn = resolveOriginTurnIndexForQuote(cleanFirstQuote, first.turnIndex);
 
-    var sameTurnTargets = valid.filter(function (t) {
-      return typeof t.turnIndex !== 'number' || t.turnIndex < 0 || t.turnIndex === resolvedTurnIdx;
+    /* Preserve ALL targets across ALL turns so multi-turn Patch Back to Origin patches every turn sequentially! */
+    var normalizedTargets = valid.map(function (t) {
+      var cq = stripTurnHeaderNoise(t.originalQuote);
+      var tIdx = resolveOriginTurnIndexForQuote(cq, typeof t.turnIndex === 'number' ? t.turnIndex : -1);
+      return {
+        turnIndex: tIdx,
+        originalQuote: cq,
+        searchAnchor: cq.slice(0, 52)
+      };
     });
-    var hasMixedTurns = sameTurnTargets.length < valid.length;
+
+    var distinctTurns = {};
+    normalizedTargets.forEach(function (t) { distinctTurns[t.turnIndex] = true; });
+    var hasMixedTurns = Object.keys(distinctTurns).length > 1;
 
     activeOriginMeta = {
       chatKey: getActiveChatKey(),
-      originTurnIndex: resolvedTurnIdx,
+      originTurnIndex: resolvedFirstTurn,
       minRevisionTurnIndex: aiBlocks.length,
       originalQuote: cleanFirstQuote,
       searchAnchor: cleanFirstQuote.slice(0, 52),
       hasMixedTurns: hasMixedTurns,
-      targets: sameTurnTargets.map(function (t) {
-        var cq = stripTurnHeaderNoise(t.originalQuote);
-        return {
-          turnIndex: resolvedTurnIdx,
-          originalQuote: cq,
-          searchAnchor: cq.slice(0, 52)
-        };
-      }),
+      targets: normalizedTargets,
       createdAt: Date.now()
     };
     saveJSON(ORIGIN_SESSION_KEY, activeOriginMeta, true);
@@ -780,7 +798,11 @@
   }
 
   function stripOuterBlockQuotes(text) {
-    var t = stripTurnHeaderNoise(text).replace(/^>\s*/gm, '').trim();
+    var t = stripTurnHeaderNoise(text)
+      .replace(/^>\s*/gm, '')
+      .replace(/^\s*\[(?:Assistant\s+Turn\s*#\d+(?:\s+of\s+\d+)?|Latest\s+Reply\s*\(Turn\s*#\d+\)|Turn\s*#\d+)\]\s*(?:[—\-:]\s*)?/i, '')
+      .replace(/^\s*\*{0,2}(?:Revised(?:\s+sentence|\s+version)?|Revision|Fix|Replacement)\s*:?\*{0,2}\s*/i, '')
+      .trim();
     if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\u201c') && t.endsWith('\u201d'))) {
       t = t.slice(1, -1).trim();
     }
@@ -789,7 +811,8 @@
 
   function parseTargetSectionsFromRevision(revisedText) {
     var clean = stripTurnHeaderNoise(revisedText);
-    var targetHeaderRx = /(?:^|\n)\s*\*{0,2}Target\s*#(\d+)\s*:?\*{0,2}\s*\n?/gi;
+    /* Consume the ENTIRE Target header line including "[Assistant Turn #2 of 6]" or "— Revised:" so header tags NEVER leak into story text! */
+    var targetHeaderRx = /(?:^|\n)\s*(?:#{1,4}\s*)?\*{0,2}Target\s*#(\d+)[^\n]*\n?/gi;
     var matches = [];
     var m;
     while ((m = targetHeaderRx.exec(clean)) !== null) {
@@ -805,6 +828,51 @@
       if (body) sections.push({ targetNum: matches[i].targetNum, text: body });
     }
     return sections.length ? sections : null;
+  }
+
+  function parseDeepCriticReportFixes(revisedText) {
+    var clean = stripTurnHeaderNoise(revisedText);
+    if (!clean) return [];
+    var paraRx = /(?:^|\n)\s*\*{0,2}\[P(\d+)\]\*{0,2}\s*([^\n]+)/g;
+    var heads = [];
+    var m;
+    while ((m = paraRx.exec(clean)) !== null) {
+      heads.push({ paraNum: parseInt(m[1], 10), headLine: (m[2] || '').trim(), start: m.index, bodyStart: m.index + m[0].length });
+    }
+    if (!heads.length) return [];
+
+    var items = [];
+    for (var i = 0; i < heads.length; i++) {
+      var end = (i + 1 < heads.length) ? heads[i + 1].start : clean.length;
+      var block = clean.slice(heads[i].bodyStart, end);
+      var qm = heads[i].headLine.match(/["\u201c]([^"\u201d\n]{8,300})["\u201d]/);
+      var origQuote = qm ? qm[1].trim() : stripOuterBlockQuotes(heads[i].headLine);
+      var ruleM = block.match(/(?:^|\n)\s*\*{0,2}Rule\s*:\*{0,2}\s*([^\n]+)/i);
+      var whyM = block.match(/(?:^|\n)\s*\*{0,2}Why\s*:\*{0,2}\s*([^\n]+)/i);
+      var fixM = block.match(/(?:^|\n)\s*\*{0,2}Fix\s*:\*{0,2}\s*([^\n]+)/i);
+      if (!origQuote || !fixM || !fixM[1]) continue;
+
+      var fixLine = fixM[1].trim();
+      var fixOptions = [];
+      var fRx = /["\u201c]([^"\u201d\n]{6,320})["\u201d]/g;
+      var fm;
+      while ((fm = fRx.exec(fixLine)) !== null) {
+        var optClean = fm[1].trim();
+        if (optClean && fixOptions.indexOf(optClean) === -1) fixOptions.push(optClean);
+      }
+      var isStructuralNote = !fixOptions.length && /^(?:merge|cut|delete|split|reorder|move|rewrite\s+paragraph)/i.test(fixLine);
+      if (!fixOptions.length) fixOptions.push(fixLine);
+
+      items.push({
+        paraNum: heads[i].paraNum,
+        originalQuote: origQuote,
+        rule: ruleM ? ruleM[1].trim() : '',
+        why: whyM ? whyM[1].trim() : '',
+        fixOptions: fixOptions,
+        isStructuralNote: isStructuralNote
+      });
+    }
+    return items;
   }
 
   function parseOptionSectionsFromRevision(revisedText) {
@@ -840,14 +908,53 @@
     return options.length >= 2 ? options : null;
   }
 
+  var STRAY_TURN_TAG_RX = /\[(?:Assistant\s+Turn\s*#\d+(?:\s+of\s+\d+)?|Latest\s+Reply\s*\(Turn\s*#\d+\)|Turn\s*#\d+)\]\s*/gi;
+
+  function escapeRegexLiteral(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function buildFlexibleQuoteRegex(quoteStr) {
+    var tokens = String(quoteStr || '').trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return null;
+    var parts = tokens.map(function (tok) {
+      return escapeRegexLiteral(tok)
+        .replace(/['\u2018\u2019]/g, "['\\u2018\\u2019]")
+        .replace(/["\u201c\u201d]/g, '["\\u201c\\u201d]');
+    });
+    /* Allow optional stray turn-header bracket tag right before the quote + optional markdown * / _ wrappers between words */
+    var pattern = '(?:\\[(?:Assistant\\s+Turn\\s*#\\d+(?:\\s+of\\s+\\d+)?|Latest\\s+Reply\\s*\\(Turn\\s*#\\d+\\))\\]\\s*)?[*_]{0,2}' +
+      parts.join('[*_]{0,2}\\s+[*_]{0,2}') + '[*_]{0,2}';
+    try { return new RegExp(pattern, 'i'); } catch (e) { return null; }
+  }
+
   function spliceSinglePair(fullMarkdown, originalQuote, replacementText) {
     if (!fullMarkdown) return null;
-    var orig = stripTurnHeaderNoise(originalQuote);
-    var rep = stripTurnHeaderNoise(replacementText);
+    var orig = stripOuterBlockQuotes(originalQuote);
+    var rep = stripOuterBlockQuotes(replacementText);
     if (!orig || !rep) return null;
+
+    /* 1. If a prior buggy patch left a stray "[Assistant Turn #X of Y]" immediately before orig OR rep, clean & replace both! */
+    var flexOrigRx = buildFlexibleQuoteRegex(orig);
+    if (flexOrigRx && flexOrigRx.test(fullMarkdown)) {
+      return fullMarkdown.replace(flexOrigRx, rep);
+    }
+
+    var flexRepWithTagRx = null;
+    try {
+      var repTokens = rep.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+      if (repTokens.length >= 3) {
+        flexRepWithTagRx = new RegExp('\\[(?:Assistant\\s+Turn\\s*#\\d+(?:\\s+of\\s+\\d+)?|Latest\\s+Reply\\s*\\(Turn\\s*#\\d+\\))\\]\\s*(?=' +
+          repTokens.map(escapeRegexLiteral).join('\\s+') + ')', 'i');
+      }
+    } catch (e) {}
+    if (flexRepWithTagRx && flexRepWithTagRx.test(fullMarkdown)) {
+      return fullMarkdown.replace(flexRepWithTagRx, '');
+    }
 
     if (fullMarkdown.indexOf(orig) !== -1) return fullMarkdown.replace(orig, rep);
 
+    /* 2. Paragraph-level fallback ONLY when orig covers the majority of the paragraph (never delete neighboring sentences!) */
     var normOrig = normalizeForMatch(orig);
     var paragraphs = fullMarkdown.split(/\n{2,}/);
     var anchor = normOrig.slice(0, 42);
@@ -858,16 +965,20 @@
 
     for (var i = 0; i < paragraphs.length; i++) {
       var normPara = normalizeForMatch(paragraphs[i]);
+      var coversMostOfPara = normOrig.length >= Math.floor(normPara.length * 0.65);
       if (normPara.indexOf(normOrig) !== -1) {
-        return paragraphs.slice(0, i).concat([rep]).concat(paragraphs.slice(i + 1)).join('\n\n');
+        if (coversMostOfPara) {
+          paragraphs[i] = rep;
+          return paragraphs.join('\n\n');
+        }
       }
-      if (anchor.length >= 16 && normPara.indexOf(anchor) !== -1) {
+      if (coversMostOfPara && anchor.length >= 16 && normPara.indexOf(anchor) !== -1) {
         if (!tailAnchor || normPara.indexOf(tailAnchor) !== -1) {
           paragraphs[i] = rep;
           return paragraphs.join('\n\n');
         }
       }
-      if (headWords.length >= 16 && tailWords.length >= 12 && normPara.indexOf(headWords) !== -1 && normPara.indexOf(tailWords) !== -1) {
+      if (coversMostOfPara && headWords.length >= 16 && tailWords.length >= 12 && normPara.indexOf(headWords) !== -1 && normPara.indexOf(tailWords) !== -1) {
         paragraphs[i] = rep;
         return paragraphs.join('\n\n');
       }
@@ -1046,7 +1157,8 @@
           var matchedUpd = chatUpdates.find(function (u) {
             return u.anchor && secNorm.indexOf(normalizeForMatch(u.anchor).slice(0, 32)) !== -1;
           });
-          var promptOrig = promptQuotesByTarget[sec.targetNum] || '';
+          var promptEntry = promptQuotesByTarget[sec.targetNum];
+          var promptOrig = promptEntry ? (typeof promptEntry === 'string' ? promptEntry : (promptEntry.quote || '')) : '';
           var recForSec = matchedPatch || matchedUpd || {
             originalQuote: promptOrig || sec.text,
             patchedSnippet: sec.text
@@ -1424,29 +1536,94 @@
     });
   }
 
-  function patchBackToOrigin(revisedText, triggerBtn, optionMeta) {
+  function findStoryTurnIndexForQuote(quoteText, hintTurnIdx, excludeBlock) {
+    var aiBlocks = getAssistantMessageBlocks(true);
+    var normQ = normalizeForMatch(stripOuterBlockQuotes(quoteText));
+    if (!normQ || normQ.length < 6) return -1;
+    var shortAnchor = normQ.slice(0, 44);
+
+    function blockMatches(blk) {
+      if (!blk || blk === excludeBlock) return false;
+      if (isPatchAnswerBlock(blk) || isDeepCriticReportBlock(blk)) return false;
+      var txt = normalizeForMatch(readFastBlockText(blk));
+      if (!txt) return false;
+      return txt.indexOf(normQ) !== -1 || (shortAnchor.length >= 16 && txt.indexOf(shortAnchor) !== -1);
+    }
+
+    if (typeof hintTurnIdx === 'number' && hintTurnIdx >= 0 && hintTurnIdx < aiBlocks.length && blockMatches(aiBlocks[hintTurnIdx])) {
+      return hintTurnIdx;
+    }
+    for (var i = 0; i < aiBlocks.length; i++) {
+      if (blockMatches(aiBlocks[i])) return i;
+    }
+    return -1;
+  }
+
+  function hasStrayTurnTagInStoryTurns(excludeBlock) {
+    var aiBlocks = getAssistantMessageBlocks(true);
+    for (var i = 0; i < aiBlocks.length; i++) {
+      var blk = aiBlocks[i];
+      if (!blk || blk === excludeBlock || isPatchAnswerBlock(blk) || isDeepCriticReportBlock(blk)) continue;
+      STRAY_TURN_TAG_RX.lastIndex = 0;
+      if (STRAY_TURN_TAG_RX.test(readFastBlockText(blk))) return true;
+    }
+    return false;
+  }
+
+  function buildTargetPlanForPatchBlock(respBlock, cleanRevised) {
+    var parsedTargets = parseTargetSectionsFromRevision(cleanRevised);
+    if (!parsedTargets || !parsedTargets.length) return null;
+
+    var promptQuotes = respBlock ? extractTargetOriginalQuotesFromPrompt(getPrecedingPromptTextForBlock(respBlock)) : {};
+    var originTargets = (activeOriginMeta && Array.isArray(activeOriginMeta.targets)) ? activeOriginMeta.targets : [];
+
+    var plan = [];
+    parsedTargets.forEach(function (sec) {
+      var pInfo = promptQuotes[sec.targetNum];
+      var origObj = originTargets[sec.targetNum - 1];
+      var origQuote = (pInfo && pInfo.quote) ? pInfo.quote : (origObj ? origObj.originalQuote : '');
+      var hintTurn = (pInfo && typeof pInfo.hintTurnIndex === 'number' && pInfo.hintTurnIndex >= 0)
+        ? pInfo.hintTurnIndex
+        : (origObj && typeof origObj.turnIndex === 'number' ? origObj.turnIndex : -1);
+      if (!origQuote) return;
+
+      var matchedTurn = findStoryTurnIndexForQuote(origQuote, hintTurn, respBlock);
+      var alreadyHasRep = findStoryTurnIndexForQuote(sec.text, hintTurn, respBlock);
+      plan.push({
+        targetNum: sec.targetNum,
+        originalQuote: origQuote,
+        replacementText: sec.text,
+        turnIndex: matchedTurn,
+        alreadyPatched: matchedTurn === -1 && alreadyHasRep !== -1,
+        alreadyPatchedTurn: alreadyHasRep
+      });
+    });
+    return plan.length ? plan : null;
+  }
+
+  /* Execute a batch of { turnIndex, originalQuote, replacementText, targetNum } across 1 OR MANY turns sequentially! */
+  function executeMultiTurnPatchQueue(itemsList, triggerBtn, optionMeta, onComplete) {
     if (isMacroRunning) return;
-    if (!activeOriginMeta || !activeOriginMeta.originalQuote) {
-      alert('No origin passage recorded yet. Highlight a passage in an earlier AI message or use the Style Linter first.');
+    var validItems = (itemsList || []).filter(function (it) {
+      return it && typeof it.turnIndex === 'number' && it.turnIndex >= 0 && it.originalQuote && it.replacementText;
+    });
+    if (!validItems.length) {
+      showToast('No matching story passages found to patch (already patched or target is inside an audit report).', 3200);
+      if (onComplete) onComplete(false, 0, 0);
       return;
     }
 
-    var cleanRevised = stripTurnHeaderNoise(revisedText);
-    if (!cleanRevised) return;
-
-    var aiBlocks = getAssistantMessageBlocks(true);
-    var targetBlock = aiBlocks[activeOriginMeta.originTurnIndex];
-    var anchorLower = normalizeForMatch(activeOriginMeta.searchAnchor);
-
-    if (!targetBlock || normalizeForMatch(readFastBlockText(targetBlock)).indexOf(anchorLower) === -1) {
-      for (var i = 0; i < aiBlocks.length; i++) {
-        if (normalizeForMatch(readFastBlockText(aiBlocks[i])).indexOf(anchorLower) !== -1) {
-          targetBlock = aiBlocks[i];
-          activeOriginMeta.originTurnIndex = i;
-          break;
-        }
+    /* Group targets by turnIndex ascending so we open each Turn editor ONCE and apply all its targets cleanly */
+    var groupsByTurn = {};
+    var turnOrder = [];
+    validItems.forEach(function (it) {
+      if (!groupsByTurn[it.turnIndex]) {
+        groupsByTurn[it.turnIndex] = [];
+        turnOrder.push(it.turnIndex);
       }
-    }
+      groupsByTurn[it.turnIndex].push(it);
+    });
+    turnOrder.sort(function (a, b) { return a - b; });
 
     isMacroRunning = true;
     var prevBtnText = triggerBtn ? triggerBtn.textContent : '';
@@ -1454,164 +1631,373 @@
       triggerBtn.disabled = true;
       triggerBtn.textContent = '⏳ Patching...';
     }
-    showToast('⏳ Patching Turn #' + (activeOriginMeta.originTurnIndex + 1) + ' (hands off ~0.5s)...', 1800);
 
-    var scrollContainer = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.documentElement;
+    var scrollContainer = document.querySelector('[data-element-id="chat-space-middle-part"]') ||
+      document.querySelector('[data-element-id="chat-space-wrapper"]') ||
+      document.documentElement;
     var savedScrollTop = scrollContainer.scrollTop || window.scrollY || 0;
 
-    function finishMacro(success, msg) {
+    var totalAttempted = validItems.length;
+    var totalApplied = 0;
+    var patchedTurnNums = [];
+    var skippedLabels = [];
+    var gIdx = 0;
+
+    function finishAll() {
       isMacroRunning = false;
       invalidateBlocksCache();
       if (triggerBtn) {
         triggerBtn.disabled = false;
-        triggerBtn.textContent = success ? '✓ Patched to Origin' : prevBtnText;
+        triggerBtn.textContent = (totalApplied > 0 && skippedLabels.length === 0) ? '✓ Patched to Origin' : prevBtnText;
       }
       if (typeof scrollContainer.scrollTop === 'number') scrollContainer.scrollTop = savedScrollTop;
       window.scrollTo(0, savedScrollTop);
-      if (msg) showToast(msg, 3400);
-      scheduleSafeRun(120);
+
+      var turnSummary = patchedTurnNums.length
+        ? (' across Turn' + (patchedTurnNums.length > 1 ? 's #' : ' #') + patchedTurnNums.join(', #'))
+        : '';
+      var skipSummary = skippedLabels.length ? (' (skipped: ' + skippedLabels.join(', ') + ')') : '';
+      var msg = totalApplied > 0
+        ? ('🩹 Patched ' + totalApplied + '/' + totalAttempted + turnSummary + skipSummary)
+        : ('Could not auto-match passages in editor' + skipSummary);
+      showToast(msg, 3800);
+
+      /* Refresh action bars so remaining counts / buttons stay 100% accurate */
+      document.querySelectorAll('.tm-bp-turn-bar').forEach(function (b) { b.remove(); });
+      scheduleSafeRun(160);
+      if (onComplete) onComplete(totalApplied > 0, totalApplied, totalAttempted);
     }
 
-    function executeSpliceIntoEditorSurface(editorEl) {
-      var workingMarkdown = editorEl.tagName === 'TEXTAREA' ? editorEl.value : (editorEl.innerText || '');
-      var appliedPairs = [];
-      var skippedTargets = [];
-      var parsedTargets = optionMeta ? null : parseTargetSectionsFromRevision(cleanRevised);
-      var originTargets = Array.isArray(activeOriginMeta.targets) && activeOriginMeta.targets.length
-        ? activeOriginMeta.targets
-        : [{ turnIndex: activeOriginMeta.originTurnIndex, originalQuote: activeOriginMeta.originalQuote }];
-
-      if (parsedTargets && parsedTargets.length > 0) {
-        parsedTargets.forEach(function (sec) {
-          var idx = sec.targetNum - 1;
-          var origObj = originTargets[idx];
-          if (!origObj) {
-            skippedTargets.push(sec.targetNum);
-            return;
-          }
-          var nextMd = spliceSinglePair(workingMarkdown, origObj.originalQuote, sec.text);
-          if (nextMd) {
-            workingMarkdown = nextMd;
-            appliedPairs.push({ orig: stripTurnHeaderNoise(origObj.originalQuote), rep: stripTurnHeaderNoise(sec.text) });
-          } else {
-            skippedTargets.push(sec.targetNum);
-          }
-        });
-      } else {
-        var chosenRep = stripTurnHeaderNoise(optionMeta && optionMeta.selectedText ? optionMeta.selectedText : stripOuterBlockQuotes(cleanRevised));
-        var cleanOrig = stripTurnHeaderNoise(activeOriginMeta.originalQuote);
-        var singleMd = spliceSinglePair(workingMarkdown, cleanOrig, chosenRep);
-        if (singleMd) {
-          workingMarkdown = singleMd;
-          appliedPairs.push({ orig: cleanOrig, rep: chosenRep });
-        }
-      }
-
-      if (!appliedPairs.length) {
-        finishMacro(false, 'Opened editor, but exact quote could not be auto-matched — paste manually and click Update.');
+    function processNextTurn() {
+      if (gIdx >= turnOrder.length) {
+        finishAll();
         return;
       }
 
-      setReactInputValue(editorEl, workingMarkdown);
+      var turnIdx = turnOrder[gIdx++];
+      var turnItems = groupsByTurn[turnIdx];
+      var aiBlocks = getAssistantMessageBlocks(true);
+      var targetBlock = aiBlocks[turnIdx];
+      if (!targetBlock) {
+        turnItems.forEach(function (it) { skippedLabels.push(it.targetNum ? ('#' + it.targetNum) : ('T' + (turnIdx + 1))); });
+        setTimeout(processNextTurn, 80);
+        return;
+      }
 
-      setTimeout(function () {
-        var doneBtn = findButtonByTextContains(document, ['Update', 'Done', 'Save & Submit', 'Save']);
-        if (doneBtn) {
-          doneBtn.click();
-          var chatKey = getActiveChatKey();
-          appliedPairs.forEach(function (pair, pIdx) {
-            var newAnchor = pair.rep.slice(0, 56).toLowerCase();
-            var oldOrigNorm = normalizeForMatch(pair.orig);
-            patchedLedger = patchedLedger.filter(function (oldRec) {
-              if (oldRec.chatKey !== chatKey) return true;
-              var oldHay = normalizeForMatch((oldRec.originalQuote || '') + ' ' + (oldRec.patchedSnippet || '') + ' ' + (oldRec.anchor || ''));
-              return oldHay.indexOf(oldOrigNorm.slice(0, 36)) === -1;
-            });
+      var turnProgress = turnOrder.length > 1 ? (' (' + gIdx + '/' + turnOrder.length + ')') : '';
+      if (triggerBtn) triggerBtn.textContent = '⏳ Turn #' + (turnIdx + 1) + turnProgress;
+      showToast('⏳ Patching Turn #' + (turnIdx + 1) + turnProgress + ' (hands off)...', 2200);
 
-            var entry = {
-              id: 'patch-' + Date.now() + '-' + pIdx,
-              chatKey: chatKey,
-              originTurnIndex: activeOriginMeta.originTurnIndex,
-              originalQuote: pair.orig,
-              patchedSnippet: pair.rep.slice(0, 260),
-              anchor: newAnchor,
-              patchedAt: Date.now()
-            };
-            if (optionMeta && Array.isArray(optionMeta.allOptions)) {
-              entry.options = optionMeta.allOptions.map(function (o) { return stripTurnHeaderNoise(o); });
-              entry.selectedOptionIndex = optionMeta.selectedIndex || 0;
-            }
-            patchedLedger.unshift(entry);
-          });
-          saveJSON(PATCH_LEDGER_KEY, patchedLedger.slice(0, 150), false);
-          var totalAttempted = parsedTargets ? parsedTargets.length : 1;
-          var skippedNote = skippedTargets.length ? (' (Target #' + skippedTargets.join(', #') + ' skipped)') : '';
-          var mixedNote = activeOriginMeta.hasMixedTurns ? ' (other turns skipped)' : '';
-          var optNote = optionMeta ? (' (Option ' + ((optionMeta.selectedIndex || 0) + 1) + ')') : '';
-          finishMacro(true, '🩹 Patched ' + appliedPairs.length + '/' + totalAttempted + ' into Turn #' + (activeOriginMeta.originTurnIndex + 1) + optNote + skippedNote + mixedNote);
-        } else {
-          finishMacro(false, 'Spliced text in editor — click Update to finish.');
+      var searchAnchorLower = normalizeForMatch(stripOuterBlockQuotes(turnItems[0].originalQuote)).slice(0, 44);
+
+      function spliceTurnEditor(editorEl) {
+        var workingMarkdown = editorEl.tagName === 'TEXTAREA' ? editorEl.value : (editorEl.innerText || '');
+        var appliedHere = [];
+
+        /* Also strip any stray "[Assistant Turn #X of Y]" tags accidentally left in this turn by older builds */
+        STRAY_TURN_TAG_RX.lastIndex = 0;
+        var hadStrayTag = STRAY_TURN_TAG_RX.test(workingMarkdown);
+        if (hadStrayTag) {
+          workingMarkdown = workingMarkdown.replace(STRAY_TURN_TAG_RX, '');
         }
-      }, 110);
-    }
 
-    function pollForOpenEditorAndSplice() {
-      var stepAttempts = 0;
-      var openedModalClicked = false;
-      var editorPoll = setInterval(function () {
-        stepAttempts++;
-
-        if (!openedModalClicked) {
-          var openEdBtn = findButtonByTextContains(document, ['Open Editor', 'Raw Editor']);
-          if (openEdBtn) {
-            openedModalClicked = true;
-            openEdBtn.click();
-            return;
+        turnItems.forEach(function (it) {
+          var nextMd = spliceSinglePair(workingMarkdown, it.originalQuote, it.replacementText);
+          if (nextMd) {
+            workingMarkdown = nextMd;
+            appliedHere.push({ orig: stripOuterBlockQuotes(it.originalQuote), rep: stripOuterBlockQuotes(it.replacementText) });
+          } else {
+            skippedLabels.push(it.targetNum ? ('#' + it.targetNum) : ('T' + (turnIdx + 1)));
           }
-        }
+        });
 
-        var rawTa = findRawTextareaWithAnchor(anchorLower);
-        if (rawTa) {
-          clearInterval(editorPoll);
-          executeSpliceIntoEditorSurface(rawTa);
+        if (!appliedHere.length && !hadStrayTag) {
+          var cancelBtn = findButtonByTextContains(document, ['Cancel']);
+          if (cancelBtn) cancelBtn.click();
+          setTimeout(processNextTurn, 220);
           return;
         }
 
-        if (stepAttempts >= 8) {
-          var anySurface = findActiveEditSurfaceWithAnchor(anchorLower);
-          if (anySurface) {
+        setReactInputValue(editorEl, workingMarkdown);
+        setTimeout(function () {
+          var doneBtn = findButtonByTextContains(document, ['Update', 'Done', 'Save & Submit', 'Save']);
+          if (doneBtn) {
+            doneBtn.click();
+            if (appliedHere.length) {
+              totalApplied += appliedHere.length;
+              if (patchedTurnNums.indexOf(turnIdx + 1) === -1) patchedTurnNums.push(turnIdx + 1);
+              var chatKey = getActiveChatKey();
+              appliedHere.forEach(function (pair, pIdx) {
+                var newAnchor = pair.rep.slice(0, 56).toLowerCase();
+                var oldOrigNorm = normalizeForMatch(pair.orig);
+                patchedLedger = patchedLedger.filter(function (oldRec) {
+                  if (oldRec.chatKey !== chatKey) return true;
+                  var oldHay = normalizeForMatch((oldRec.originalQuote || '') + ' ' + (oldRec.patchedSnippet || '') + ' ' + (oldRec.anchor || ''));
+                  return oldHay.indexOf(oldOrigNorm.slice(0, 36)) === -1;
+                });
+                var entry = {
+                  id: 'patch-' + Date.now() + '-' + turnIdx + '-' + pIdx,
+                  chatKey: chatKey,
+                  originTurnIndex: turnIdx,
+                  originalQuote: pair.orig,
+                  patchedSnippet: pair.rep.slice(0, 260),
+                  anchor: newAnchor,
+                  patchedAt: Date.now()
+                };
+                if (optionMeta && Array.isArray(optionMeta.allOptions)) {
+                  entry.options = optionMeta.allOptions.map(function (o) { return stripOuterBlockQuotes(o); });
+                  entry.selectedOptionIndex = optionMeta.selectedIndex || 0;
+                }
+                patchedLedger.unshift(entry);
+              });
+              saveJSON(PATCH_LEDGER_KEY, patchedLedger.slice(0, 150), false);
+            }
+          }
+          setTimeout(processNextTurn, 340);
+        }, 120);
+      }
+
+      function pollEditorForTurn() {
+        var stepAttempts = 0;
+        var openedModalClicked = false;
+        var editorPoll = setInterval(function () {
+          stepAttempts++;
+          if (!openedModalClicked) {
+            var openEdBtn = findButtonByTextContains(document, ['Open Editor', 'Raw Editor']);
+            if (openEdBtn) {
+              openedModalClicked = true;
+              openEdBtn.click();
+              return;
+            }
+          }
+          var rawTa = findRawTextareaWithAnchor(searchAnchorLower);
+          if (rawTa) {
             clearInterval(editorPoll);
-            executeSpliceIntoEditorSurface(anySurface);
+            spliceTurnEditor(rawTa);
+            return;
+          }
+          if (stepAttempts >= 8) {
+            var anySurface = findActiveEditSurfaceWithAnchor(searchAnchorLower);
+            if (anySurface) {
+              clearInterval(editorPoll);
+              spliceTurnEditor(anySurface);
+              return;
+            }
+          }
+          if (stepAttempts >= 28) {
+            clearInterval(editorPoll);
+            turnItems.forEach(function (it) { skippedLabels.push(it.targetNum ? ('#' + it.targetNum) : ('T' + (turnIdx + 1))); });
+            setTimeout(processNextTurn, 160);
+          }
+        }, 45);
+      }
+
+      var alreadyOpen = findActiveEditSurfaceWithAnchor(searchAnchorLower);
+      if (alreadyOpen) {
+        pollEditorForTurn();
+        return;
+      }
+
+      revealAndFindEditButtonAsync(targetBlock, false, function (editBtn) {
+        if (!editBtn) {
+          turnItems.forEach(function (it) { skippedLabels.push(it.targetNum ? ('#' + it.targetNum) : ('T' + (turnIdx + 1))); });
+          setTimeout(processNextTurn, 160);
+          return;
+        }
+        editBtn.click();
+        pollEditorForTurn();
+      });
+    }
+
+    processNextTurn();
+  }
+
+  function openDeepCriticPatchModal(respBlock, criticItems, triggerBtn) {
+    var existing = document.getElementById('tm-bp-critic-modal');
+    if (existing) existing.remove();
+
+    var bg = document.createElement('div');
+    bg.id = 'tm-bp-critic-modal';
+    bg.setAttribute('data-tm-ui', '1');
+    bg.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#f4f4f5;';
+    bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
+
+    var box = document.createElement('div');
+    box.style.cssText = 'width:min(760px,96vw);max-height:84vh;background:#141418;border:1px solid rgba(251,191,36,0.5);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 22px 54px rgba(0,0,0,0.85);';
+
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:11px 15px;background:#101014;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    head.innerHTML = '<div><strong style="font-size:13.5px;">🩹 Patch Deep Critic Fixes Back to Story</strong><div style="font-size:11px;color:#a1a1aa;">Tick the fixes you want to apply, choose an option if multiple are suggested, and tweak any wording before splicing.</div></div>';
+
+    var closeB = document.createElement('button');
+    closeB.type = 'button';
+    closeB.className = 'tm-bp-btn';
+    closeB.textContent = '✕ Close';
+    closeB.onclick = function () { bg.remove(); };
+    head.appendChild(closeB);
+
+    var body = document.createElement('div');
+    body.style.cssText = 'flex:1 1 auto;overflow-y:auto;padding:12px 15px;display:flex;flex-direction:column;gap:9px;';
+
+    var rowStates = [];
+    criticItems.forEach(function (item, idx) {
+      var foundTurn = findStoryTurnIndexForQuote(item.originalQuote, -1, respBlock);
+      var canAutoPatch = foundTurn >= 0 && !item.isStructuralNote;
+      var rowObj = {
+        checked: canAutoPatch,
+        turnIndex: foundTurn,
+        originalQuote: item.originalQuote,
+        replacementText: item.fixOptions[0] || '',
+        paraNum: item.paraNum
+      };
+      rowStates.push(rowObj);
+
+      var card = document.createElement('div');
+      card.style.cssText = 'background:#1a1a20;border:1px solid ' + (canAutoPatch ? 'rgba(251,191,36,0.3)' : 'rgba(255,255,255,0.1)') + ';border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:6px;opacity:' + (foundTurn >= 0 ? '1' : '0.68') + ';';
+
+      var top = document.createElement('div');
+      top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
+      var leftLbl = document.createElement('label');
+      leftLbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:700;';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = rowObj.checked;
+      cb.disabled = foundTurn < 0;
+      cb.onchange = function () { rowObj.checked = cb.checked; };
+      leftLbl.appendChild(cb);
+      leftLbl.appendChild(document.createTextNode('[P' + item.paraNum + '] ' + (item.rule || 'Deep Critic Fix')));
+
+      var turnBadge = document.createElement('span');
+      turnBadge.style.cssText = 'font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;background:' + (foundTurn >= 0 ? 'rgba(52,211,153,0.16);color:#6ee7b7;' : 'rgba(248,113,113,0.16);color:#fca5a5;');
+      turnBadge.textContent = foundTurn >= 0
+        ? ('Matched Turn #' + (foundTurn + 1) + (item.isStructuralNote ? ' (Manual/Structural)' : ''))
+        : 'Quote not found in story turns';
+
+      top.appendChild(leftLbl);
+      top.appendChild(turnBadge);
+      card.appendChild(top);
+
+      var origDiv = document.createElement('div');
+      origDiv.style.cssText = 'font-size:11.5px;color:#fca5a5;background:rgba(239,68,68,0.08);border-left:2px solid #f87171;padding:4px 8px;border-radius:4px;';
+      origDiv.textContent = 'Original: "' + item.originalQuote + '"';
+      card.appendChild(origDiv);
+
+      var fixInput = document.createElement('textarea');
+      fixInput.rows = 2;
+      fixInput.style.cssText = 'width:100%;box-sizing:border-box;background:#0e0e12;color:#a7f3d0;border:1px solid rgba(52,211,153,0.38);border-radius:6px;padding:6px 8px;font-size:11.5px;font-family:inherit;resize:vertical;';
+      fixInput.value = rowObj.replacementText;
+      fixInput.oninput = function () { rowObj.replacementText = fixInput.value.trim(); };
+
+      if (item.fixOptions.length > 1) {
+        var optRow = document.createElement('div');
+        optRow.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;';
+        item.fixOptions.forEach(function (optStr, oi) {
+          var ob = document.createElement('button');
+          ob.type = 'button';
+          ob.className = 'tm-bp-mini-action opt' + (oi === 0 ? ' active' : '');
+          ob.textContent = 'Choice ' + (oi + 1) + ': "' + optStr.slice(0, 38) + (optStr.length > 38 ? '…' : '') + '"';
+          ob.onclick = function () {
+            optRow.querySelectorAll('.tm-bp-mini-action.opt').forEach(function (x) { x.classList.remove('active'); });
+            ob.classList.add('active');
+            rowObj.replacementText = optStr;
+            fixInput.value = optStr;
+          };
+          optRow.appendChild(ob);
+        });
+        card.appendChild(optRow);
+      }
+
+      card.appendChild(fixInput);
+      body.appendChild(card);
+    });
+
+    var foot = document.createElement('div');
+    foot.style.cssText = 'padding:10px 15px;background:#101014;border-top:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    var note = document.createElement('span');
+    note.style.cssText = 'font-size:11px;color:#a1a1aa;';
+    note.textContent = 'Only ticked items with matched quotes will be spliced into your story turns.';
+
+    var applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'tm-bp-btn amber';
+    applyBtn.style.padding = '6px 12px';
+    applyBtn.textContent = '🩹 Apply Selected Fixes to Story';
+    applyBtn.onclick = function () {
+      var chosen = rowStates.filter(function (r) { return r.checked && r.turnIndex >= 0 && r.replacementText; }).map(function (r) {
+        return {
+          turnIndex: r.turnIndex,
+          originalQuote: r.originalQuote,
+          replacementText: r.replacementText,
+          targetNum: 'P' + r.paraNum
+        };
+      });
+      if (!chosen.length) {
+        alert('Tick at least one matched fix to apply.');
+        return;
+      }
+      bg.remove();
+      executeMultiTurnPatchQueue(chosen, triggerBtn, null);
+    };
+
+    foot.appendChild(note);
+    foot.appendChild(applyBtn);
+    box.appendChild(head);
+    box.appendChild(body);
+    box.appendChild(foot);
+    bg.appendChild(box);
+    document.body.appendChild(bg);
+  }
+
+  function patchBackToOrigin(revisedText, triggerBtn, optionMeta, respBlock) {
+    if (isMacroRunning) return;
+    var cleanRevised = stripTurnHeaderNoise(revisedText);
+    if (!cleanRevised) return;
+
+    /* 1. Multi-target revision path (patches ALL targets across ALL turns sequentially!) */
+    if (!optionMeta) {
+      var targetPlan = buildTargetPlanForPatchBlock(respBlock, cleanRevised);
+      if (targetPlan && targetPlan.length > 0) {
+        var pending = targetPlan.filter(function (p) { return p.turnIndex >= 0; });
+        if (pending.length > 0) {
+          executeMultiTurnPatchQueue(pending, triggerBtn, null);
+          return;
+        }
+        /* Even if all target quotes were already patched, check if a stray "[Assistant Turn #...]" tag needs cleaning */
+        if (hasStrayTurnTagInStoryTurns(respBlock)) {
+          var repairList = targetPlan.filter(function (p) { return p.alreadyPatchedTurn >= 0; }).map(function (p) {
+            return { turnIndex: p.alreadyPatchedTurn, originalQuote: p.replacementText, replacementText: p.replacementText, targetNum: p.targetNum };
+          });
+          if (repairList.length > 0) {
+            executeMultiTurnPatchQueue(repairList, triggerBtn, null);
             return;
           }
         }
-
-        if (stepAttempts >= 26) {
-          clearInterval(editorPoll);
-          finishMacro(false, 'Editor timed out — verify Edit mode opened on Turn #' + (activeOriginMeta.originTurnIndex + 1) + '.');
-        }
-      }, 45);
-    }
-
-    var alreadyOpen = findActiveEditSurfaceWithAnchor(anchorLower);
-    if (alreadyOpen) {
-      pollForOpenEditorAndSplice();
-      return;
-    }
-
-    if (!targetBlock) {
-      finishMacro(false, 'Could not locate Turn #' + (activeOriginMeta.originTurnIndex + 1) + ' in the active thread.');
-      return;
-    }
-
-    revealAndFindEditButtonAsync(targetBlock, false, function (editBtn) {
-      if (!editBtn) {
-        finishMacro(false, 'Could not mount Edit (✎) toolbar on Turn #' + (activeOriginMeta.originTurnIndex + 1) + '.');
+        showToast('All matched story targets from this patch are already applied!', 2800);
         return;
       }
-      editBtn.click();
-      pollForOpenEditorAndSplice();
-    });
+    }
+
+    /* 2. Single-passage / Option-picker revision path */
+    var effectiveOrig = (activeOriginMeta && activeOriginMeta.originalQuote)
+      ? activeOriginMeta.originalQuote
+      : (respBlock ? extractOriginalQuoteFromPatchPrompt(getPrecedingPromptTextForBlock(respBlock)) : '');
+    if (!effectiveOrig) {
+      alert('No origin passage recorded yet. Highlight a passage in an earlier AI message or use the Style Linter first.');
+      return;
+    }
+
+    var chosenRep = stripOuterBlockQuotes(optionMeta && optionMeta.selectedText ? optionMeta.selectedText : cleanRevised);
+    var hintIdx = (activeOriginMeta && typeof activeOriginMeta.originTurnIndex === 'number') ? activeOriginMeta.originTurnIndex : -1;
+    var matchedTurnIdx = findStoryTurnIndexForQuote(effectiveOrig, hintIdx, respBlock);
+    if (matchedTurnIdx < 0) matchedTurnIdx = hintIdx >= 0 ? hintIdx : 0;
+
+    executeMultiTurnPatchQueue([{
+      turnIndex: matchedTurnIdx,
+      originalQuote: effectiveOrig,
+      replacementText: chosenRep,
+      targetNum: 1
+    }], triggerBtn, optionMeta);
   }
 
   function resolveOriginTurnForPatchBlock(respBlock) {
@@ -1636,11 +2022,36 @@
 
     var parsedOptions = parseOptionSectionsFromRevision(fastText);
     var isPatchAns = isPatchAnswerBlock(respBlock);
+    var isCriticReport = isDeepCriticReportBlock(respBlock);
+    var criticItems = isCriticReport ? parseDeepCriticReportFixes(fastText) : [];
     var hasMultiOptions = !!(parsedOptions && parsedOptions.length >= 2);
     var hasActiveOrigin = !!(activeOriginMeta && activeOriginMeta.originalQuote);
 
-    /* Only show action bar on actual patch-related answers (never clutter normal story chapters!) */
-    if (!isPatchAns && !(isLatestBlock && hasActiveOrigin)) return;
+    /* Show action bar ONLY on Patch Answers, Deep Critic Audit Reports, or active patch target reply */
+    if (!isPatchAns && !criticItems.length && !(isLatestBlock && hasActiveOrigin)) return;
+
+    var bar = document.createElement('div');
+    bar.setAttribute('data-tm-ui', '1');
+    bar.className = 'tm-bp-turn-bar';
+
+    /* Deep Critic AUDIT REPORT -> Direct Pick-and-Patch button! */
+    if (criticItems.length > 0 && !isPatchAns) {
+      var matchedCriticCount = criticItems.filter(function (c) {
+        return findStoryTurnIndexForQuote(c.originalQuote, -1, respBlock) >= 0;
+      }).length;
+      var criticBtn = document.createElement('button');
+      criticBtn.type = 'button';
+      criticBtn.className = 'tm-bp-btn amber';
+      criticBtn.textContent = '🩹 Patch Deep Critic Fixes (' + matchedCriticCount + '/' + criticItems.length + ' matched)';
+      criticBtn.title = 'Pick which [P#] Deep Critic fixes to splice cleanly back into your story turns';
+      criticBtn.onclick = function (e) {
+        e.stopPropagation();
+        openDeepCriticPatchModal(respBlock, criticItems, criticBtn);
+      };
+      bar.appendChild(criticBtn);
+      respBlock.appendChild(bar);
+      return;
+    }
 
     var originIdx = resolveOriginTurnForPatchBlock(respBlock);
     var promptOrigQuote = extractOriginalQuoteFromPatchPrompt(getPrecedingPromptTextForBlock(respBlock));
@@ -1648,17 +2059,17 @@
       ? activeOriginMeta.originalQuote
       : (promptOrigQuote || (hasActiveOrigin ? activeOriginMeta.originalQuote : ''));
 
+    var targetPlan = buildTargetPlanForPatchBlock(respBlock, fastText);
+    var pendingPlanItems = targetPlan ? targetPlan.filter(function (p) { return p.turnIndex >= 0; }) : [];
+    var hasStrayTagToClean = hasStrayTurnTagInStoryTurns(respBlock);
+
     /* Check whether this revision is already applied in the patched ledger for this chat */
     var chatKeyNow = getActiveChatKey();
     var fastNorm = normalizeForMatch(fastText);
-    var alreadyApplied = patchedLedger.some(function (rec) {
+    var alreadyApplied = !pendingPlanItems.length && !hasStrayTagToClean && patchedLedger.some(function (rec) {
       if (!rec || rec.chatKey !== chatKeyNow || !rec.anchor) return false;
       return fastNorm.indexOf(normalizeForMatch(rec.anchor).slice(0, 32)) !== -1;
     });
-
-    var bar = document.createElement('div');
-    bar.setAttribute('data-tm-ui', '1');
-    bar.className = 'tm-bp-turn-bar';
 
     if (hasMultiOptions) {
       var allOptionTexts = parsedOptions.map(function (o) { return o.text; });
@@ -1677,28 +2088,44 @@
             selectedIndex: opt.index,
             selectedText: opt.text,
             allOptions: allOptionTexts
-          });
+          }, respBlock);
         };
         bar.appendChild(optBtn);
       });
-    } else if (effectiveOrigQuote && !alreadyApplied) {
-      var targetCount = (hasActiveOrigin && Array.isArray(activeOriginMeta.targets) && activeOriginMeta.targets.length > 1 && activeOriginMeta.originTurnIndex === originIdx)
-        ? (' (' + activeOriginMeta.targets.length + ' targets)')
-        : '';
+    } else if (pendingPlanItems.length > 0 || hasStrayTagToClean) {
+      var distinctTurnNums = [];
+      pendingPlanItems.forEach(function (p) {
+        if (distinctTurnNums.indexOf(p.turnIndex + 1) === -1) distinctTurnNums.push(p.turnIndex + 1);
+      });
+      distinctTurnNums.sort(function (a, b) { return a - b; });
 
+      var multiBtn = document.createElement('button');
+      multiBtn.type = 'button';
+      multiBtn.className = 'tm-bp-btn amber';
+      if (hasStrayTagToClean && pendingPlanItems.length > 0) {
+        multiBtn.textContent = '🔧 Repair & Patch ' + pendingPlanItems.length + ' Targets (Turns #' + distinctTurnNums.join(', #') + ')';
+      } else if (hasStrayTagToClean) {
+        multiBtn.textContent = '🧹 Clean Stray [Assistant Turn] Tag';
+      } else {
+        multiBtn.textContent = '🩹 Patch Back to Origin (' + pendingPlanItems.length + ' targets · Turn' + (distinctTurnNums.length > 1 ? 's #' : ' #') + distinctTurnNums.join(', #') + ')';
+      }
+      multiBtn.onclick = function (e) {
+        e.stopPropagation();
+        patchBackToOrigin(extractRawAnswerText(respBlock), multiBtn, null, respBlock);
+      };
+      bar.appendChild(multiBtn);
+    } else if (effectiveOrigQuote && !alreadyApplied) {
       var patchBtn = document.createElement('button');
       patchBtn.type = 'button';
       patchBtn.className = 'tm-bp-btn amber';
-      patchBtn.textContent = '🩹 Patch Back to Origin (Turn #' + (originIdx + 1) + ')' + targetCount;
-
+      patchBtn.textContent = '🩹 Patch Back to Origin (Turn #' + (originIdx + 1) + ')';
       patchBtn.onclick = function (e) {
         e.stopPropagation();
         if (!activeOriginMeta || activeOriginMeta.originTurnIndex !== originIdx || !activeOriginMeta.originalQuote) {
           setOriginBatch([{ turnIndex: originIdx, originalQuote: effectiveOrigQuote }]);
         }
-        patchBackToOrigin(extractRawAnswerText(respBlock), patchBtn, null);
+        patchBackToOrigin(extractRawAnswerText(respBlock), patchBtn, null, respBlock);
       };
-
       bar.appendChild(patchBtn);
     }
 
