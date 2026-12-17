@@ -934,6 +934,11 @@
     var rep = stripOuterBlockQuotes(replacementText);
     if (!orig || !rep) return null;
 
+    /* Prevent a single-sentence replacement from EVER splitting a multi-sentence paragraph into two paragraphs */
+    if (orig.indexOf('\n') === -1 && rep.indexOf('\n') !== -1) {
+      rep = rep.replace(/\s*\n+\s*/g, ' ').trim();
+    }
+
     /* 1. If a prior buggy patch left a stray "[Assistant Turn #X of Y]" immediately before orig OR rep, clean & replace both! */
     var flexOrigRx = buildFlexibleQuoteRegex(orig);
     if (flexOrigRx && flexOrigRx.test(fullMarkdown)) {
@@ -1029,8 +1034,20 @@
     saveJSON(UPDATED_LEDGER_KEY, updatedLedger.slice(0, 150), false);
   }
 
+  function getLeafContentBlocks(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll('p, li, blockquote')).filter(function (node) {
+      if (node.closest('.tm-bp-original-text')) return false;
+      /* Avoid double-matching a <blockquote> or <li> that wraps child <p> elements (prevents double Patched pills!) */
+      if ((node.tagName === 'BLOCKQUOTE' || node.tagName === 'LI') && node.querySelector('p')) return false;
+      return true;
+    });
+  }
+
   function attachPillToElement(el, rec, mode) {
     if (!el || el.closest('.tm-bp-original-text') || el.querySelector('.tm-bp-patched-pill')) return;
+    var enclosingBq = el.closest('blockquote');
+    if (enclosingBq && enclosingBq.querySelector('.tm-bp-patched-pill')) return;
     var cleanOrig = stripTurnHeaderNoise(rec.originalQuote || '');
     var cleanPatched = stripTurnHeaderNoise(rec.patchedSnippet || '');
     var isUpdatedPill = mode === 'updated';
@@ -1143,9 +1160,7 @@
       var rawAns = readFastBlockText(ansB);
       var promptQuotesByTarget = extractTargetOriginalQuotesFromPrompt(getPrecedingPromptTextForBlock(ansB));
       var parsedTargets = parseTargetSectionsFromRevision(rawAns);
-      var ansParas = Array.from(ansB.querySelectorAll('p, li, blockquote')).filter(function (p) {
-        return !p.closest('.tm-bp-original-text');
-      });
+      var ansParas = getLeafContentBlocks(ansB);
 
       if (parsedTargets && parsedTargets.length) {
         parsedTargets.forEach(function (sec) {
@@ -1192,9 +1207,7 @@
       for (var i = 0; i < aiBlocks.length; i++) {
         var block = aiBlocks[i];
         if (isPatchAnswerBlock(block)) continue;
-        var candidates = Array.from(block.querySelectorAll('p, li, blockquote')).filter(function (p) {
-          return !p.closest('.tm-bp-original-text');
-        });
+        var candidates = getLeafContentBlocks(block);
         for (var c = 0; c < candidates.length; c++) {
           var el = candidates[c];
           var txtNorm = normalizeForMatch(getCleanBlockText(el));
@@ -1211,9 +1224,7 @@
       for (var i = 0; i < aiBlocks.length; i++) {
         var block = aiBlocks[i];
         if (isPatchAnswerBlock(block)) continue;
-        var candidates = Array.from(block.querySelectorAll('p, li, blockquote')).filter(function (p) {
-          return !p.closest('.tm-bp-original-text');
-        });
+        var candidates = getLeafContentBlocks(block);
         for (var c = 0; c < candidates.length; c++) {
           var el = candidates[c];
           if (el.querySelector('.tm-bp-patched-pill')) continue;
@@ -1237,27 +1248,43 @@
       if (!isPatchAnswerBlock(ansBlock)) continue;
       var parsedTargets = parseTargetSectionsFromRevision(readFastBlockText(ansBlock));
       if (!parsedTargets || !parsedTargets.length) continue;
+      var syncPromptQuotes = extractTargetOriginalQuotesFromPrompt(getPrecedingPromptTextForBlock(ansBlock));
 
       parsedTargets.forEach(function (sec) {
-        var repText = stripTurnHeaderNoise(sec.text || '');
+        var repText = stripOuterBlockQuotes(sec.text || '');
         var repNorm = normalizeForMatch(repText);
         if (repNorm.length < 12) return;
+        var pEntry = syncPromptQuotes[sec.targetNum];
+        var realOrigQuote = pEntry ? (typeof pEntry === 'string' ? pEntry : (pEntry.quote || '')) : '';
 
         for (var oIdx = 0; oIdx < bIdx; oIdx++) {
           var origBlock = aiBlocks[oIdx];
-          if (isPatchAnswerBlock(origBlock)) continue;
-          var paras = Array.from(origBlock.querySelectorAll('p, li, blockquote')).filter(function (p) {
-            return !p.closest('.tm-bp-original-text');
-          });
+          if (isPatchAnswerBlock(origBlock) || isDeepCriticReportBlock(origBlock)) continue;
+          var paras = getLeafContentBlocks(origBlock);
           for (var p = 0; p < paras.length; p++) {
             var pEl = paras[p];
             if (pEl.querySelector('.tm-bp-patched-pill')) continue;
             var pNorm = normalizeForMatch(getCleanBlockText(pEl));
             if (pNorm.indexOf(repNorm) !== -1) {
-              var fakeRec = { originalQuote: repText, patchedSnippet: repText };
-              pEl.classList.add('tm-bp-patched-block');
-              italicizePatchedPassageInElement(pEl, fakeRec);
-              attachPillToElement(pEl, fakeRec, 'orphaned');
+              if (realOrigQuote) {
+                var recoveredRec = {
+                  id: 'recovered-' + bIdx + '-' + sec.targetNum + '-' + oIdx + '-' + p,
+                  chatKey: chatKey,
+                  originTurnIndex: oIdx,
+                  originalQuote: realOrigQuote,
+                  patchedSnippet: repText,
+                  anchor: repText.slice(0, 56).toLowerCase()
+                };
+                pEl.dataset.tmBpMarked = recoveredRec.id;
+                pEl.classList.add('tm-bp-patched-block');
+                italicizePatchedPassageInElement(pEl, recoveredRec);
+                attachPillToElement(pEl, recoveredRec, 'origin');
+              } else {
+                var fakeRec = { originalQuote: repText, patchedSnippet: repText };
+                pEl.classList.add('tm-bp-patched-block');
+                italicizePatchedPassageInElement(pEl, fakeRec);
+                attachPillToElement(pEl, fakeRec, 'orphaned');
+              }
               restoredCount++;
               return;
             }
@@ -1291,9 +1318,7 @@
               stripHighlightFromPatchAnswerBlock(block);
               continue;
             }
-            var candidates = Array.from(block.querySelectorAll('p, li, blockquote')).filter(function (p) {
-              return !p.closest('.tm-bp-original-text');
-            });
+            var candidates = getLeafContentBlocks(block);
             for (var c = 0; c < candidates.length; c++) {
               var el = candidates[c];
               if (el.dataset.tmBpMarked || el.querySelector('.tm-bp-patched-pill')) continue;
@@ -1540,14 +1565,14 @@
     var aiBlocks = getAssistantMessageBlocks(true);
     var normQ = normalizeForMatch(stripOuterBlockQuotes(quoteText));
     if (!normQ || normQ.length < 6) return -1;
-    var shortAnchor = normQ.slice(0, 44);
 
     function blockMatches(blk) {
       if (!blk || blk === excludeBlock) return false;
       if (isPatchAnswerBlock(blk) || isDeepCriticReportBlock(blk)) return false;
       var txt = normalizeForMatch(readFastBlockText(blk));
       if (!txt) return false;
-      return txt.indexOf(normQ) !== -1 || (shortAnchor.length >= 16 && txt.indexOf(shortAnchor) !== -1);
+      /* Require FULL normalized quote match (not just the first 44 chars) so already-patched sentences with the same opening words are NEVER falsely flagged as pending! */
+      return txt.indexOf(normQ) !== -1;
     }
 
     if (typeof hintTurnIdx === 'number' && hintTurnIdx >= 0 && hintTurnIdx < aiBlocks.length && blockMatches(aiBlocks[hintTurnIdx])) {
