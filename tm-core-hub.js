@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.0.2';
+  var VERSION = '2.0.3';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var STYLE_ID = 'tm-core-hub-style';
@@ -879,16 +879,30 @@
     return false;
   }
 
+  function findFirstVisibleHeaderAnchor() {
+    var selectors = [
+      '#tm-ext-chapters-desktop-btn',
+      '[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]',
+      'button[data-element-id="minimap-button"]',
+      '#tm-ext-chapters-mobile-btn',
+      'button[data-element-id="chat-header-more-button"]'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var matches = document.querySelectorAll(selectors[i]);
+      for (var j = 0; j < matches.length; j++) {
+        var el = matches[j];
+        if (el && el.parentElement && isElVisiblyOnScreen(el)) {
+          var r = el.getBoundingClientRect();
+          if (r.top < 80) return el;
+        }
+      }
+    }
+    return null;
+  }
+
   function isChatPageVisible() {
     if (isMobileSidebarCoveringScreen()) return false;
-    var headerAnchor =
-      document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
-      document.querySelector('button[data-element-id="minimap-button"]') ||
-      document.querySelector('button[data-element-id="chat-header-more-button"]');
-    if (headerAnchor && isElVisiblyOnScreen(headerAnchor)) {
-      var hr = headerAnchor.getBoundingClientRect();
-      if (hr.top < 80) return true;
-    }
+    if (findFirstVisibleHeaderAnchor()) return true;
     var composerTa =
       document.querySelector('[data-element-id="chat-space-end-part"] textarea') ||
       document.querySelector('[data-tm-input-pane="true"] textarea');
@@ -902,22 +916,14 @@
       dock.style.display = 'none';
       return;
     }
-    var anchor =
-      document.getElementById('tm-ext-chapters-desktop-btn') ||
-      document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
-      document.querySelector('button[data-element-id="minimap-button"]') ||
-      document.querySelector('button[data-element-id="chat-header-more-button"]');
-
-    if (anchor && anchor.parentElement && isElVisiblyOnScreen(anchor)) {
-      var ar = anchor.getBoundingClientRect();
-      if (ar.top < 80) {
-        dock.classList.remove('tm-dock-fixed');
-        dock.style.display = 'inline-flex';
-        if (dock.parentElement !== anchor.parentElement || dock.nextSibling !== anchor) {
-          anchor.parentElement.insertBefore(dock, anchor);
-        }
-        return;
+    var anchor = findFirstVisibleHeaderAnchor();
+    if (anchor && anchor.parentElement) {
+      dock.classList.remove('tm-dock-fixed');
+      dock.style.display = 'inline-flex';
+      if (dock.parentElement !== anchor.parentElement || dock.nextSibling !== anchor) {
+        anchor.parentElement.insertBefore(dock, anchor);
       }
+      return;
     }
     /* Not on a visible chat page -> hide cleanly (never float over Agents / Settings / Sidebar!) */
     dock.style.display = 'none';
@@ -955,10 +961,13 @@
   /* Bottom Composer Dock (Note This, Eye/Highlights, Linter, Side Dock — strictly shown ONLY inside a visible chat composer bar) */
   function findComposerNewChatButton() {
     if (isMobileSidebarCoveringScreen()) return null;
-    var explicit = document.querySelector('button[data-element-id="new-chat-button-in-chat-space"], button[data-element-id="new-chat-button"]');
-    if (explicit && isElVisiblyOnScreen(explicit)) {
-      var r0 = explicit.getBoundingClientRect();
-      if (r0.top > 80) return explicit;
+    var explicits = document.querySelectorAll('button[data-element-id="new-chat-button-in-chat-space"], button[data-element-id="new-chat-button"]');
+    for (var k = 0; k < explicits.length; k++) {
+      var ex = explicits[k];
+      if (isElVisiblyOnScreen(ex)) {
+        var r0 = ex.getBoundingClientRect();
+        if (r0.top > 80) return ex;
+      }
     }
     var endPart = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
     if (!endPart || !isElVisiblyOnScreen(endPart)) return null;
