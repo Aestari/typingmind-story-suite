@@ -14,10 +14,19 @@
     return;
   }
 
-  var VERSION = '2.1.2';
+  var VERSION = '2.2.0';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
+
+  /* Detect if this window is running as a live Split Column child pane (iframe) */
+  var SPLIT_PANE_NUM = (function () {
+    try {
+      var m = (window.location.search || '').match(/[?&]tm_split_pane=(\d+)/);
+      return (m && window.self !== window.top) ? parseInt(m[1], 10) : 0;
+    } catch (e) { return 0; }
+  })();
+  var IS_SPLIT_CHILD = SPLIT_PANE_NUM > 0;
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
   var COMPOSER_DOCK_ID = 'tm-core-composer-dock';
@@ -166,8 +175,8 @@
       id: 'pageCompare',
       file: 'modules/tm-page-compare.js',
       bundle: 'pageCompare',
-      label: 'Inline Page Compare & Delete',
-      desc: 'Inline 2/3-col compare, diff & guarded single-page delete',
+      label: 'Live Split Columns & Delete Page',
+      desc: '2/3 real live TypingMind columns side-by-side + guarded delete',
       instant: true,
       lazy: true,
       desktopDefault: true,
@@ -340,7 +349,7 @@
     if (!el || !el.closest) return false;
     return !!el.closest(
       '[data-tm-ui="1"], #' + DOCK_ID + ', #' + PANEL_ID + ', #' + TOAST_ID +
-      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal, #tm-pc-workspace' +
+      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal, #tm-pc-workspace, #tm-split-topbar, #tm-split-frames-wrap, .tm-split-edge-arrow' +
       ', #tm-ext-sidedock-ref-panel, #tm-ext-chapters-panel, #tm-ext-reader-panel' +
       ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text, .tm-pc-inline-wrap'
     );
@@ -945,7 +954,8 @@
 
   function mountHeaderDockPosition(dock) {
     if (!dock || !document.body) return;
-    if (isMobileSidebarCoveringScreen()) {
+    /* Inside a live split child pane, keep header clean (no duplicate Hub/.docx buttons) */
+    if (IS_SPLIT_CHILD || isMobileSidebarCoveringScreen()) {
       dock.style.display = 'none';
       return;
     }
@@ -1485,9 +1495,169 @@
     if (hb) hb.classList.toggle('active', opening);
   }
 
+  /* --- Native TypingMind Pager Finder & Stepper (Works for both Host Col 1 & Child Split Panes) --- */
+  function findNativePagerForTurn(turnIdx) {
+    var aiBlocks = getAssistantBlocks();
+    var userBlocks = getUserBlocks();
+    var targetAi = aiBlocks[turnIdx - 1] || null;
+    var targetUser = userBlocks[turnIdx - 1] || null;
+
+    function scanScopeForPager(rootEl) {
+      if (!rootEl) return null;
+      var nodes = rootEl.querySelectorAll('span, div, p');
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (isInsideTMUI(n) || n.children.length > 2) continue;
+        var txt = (n.textContent || '').trim();
+        var m = txt.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+        if (m && parseInt(m[2], 10) > 1) {
+          var parent = n.parentElement;
+          for (var up = 0; up < 3 && parent; up++) {
+            var btns = Array.from(parent.querySelectorAll('button')).filter(function (b) { return !isInsideTMUI(b); });
+            if (btns.length >= 2) {
+              return {
+                prevBtn: btns[0],
+                nextBtn: btns[btns.length - 1],
+                curPage: parseInt(m[1], 10),
+                totalPages: parseInt(m[2], 10)
+              };
+            }
+            parent = parent.parentElement;
+          }
+        }
+      }
+      return null;
+    }
+
+    /* Check user-prompt row first (where TypingMind renders < 13 / 13 > below prompts), then AI response row */
+    var searchScopes = [];
+    if (targetUser) {
+      searchScopes.push(targetUser, targetUser.parentElement, targetUser.parentElement && targetUser.parentElement.parentElement);
+    }
+    if (targetAi) {
+      searchScopes.push(targetAi, targetAi.parentElement, targetAi.parentElement && targetAi.parentElement.parentElement);
+    }
+    for (var s = 0; s < searchScopes.length; s++) {
+      var found = scanScopeForPager(searchScopes[s]);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  var activeStepTimer = null;
+  function stepNativeTurnToPage(turnIdx, targetPageNum, onDone) {
+    if (activeStepTimer) { clearTimeout(activeStepTimer); activeStepTimer = null; }
+    var target = parseInt(targetPageNum, 10);
+    if (!target || target < 1) { if (onDone) onDone(null); return; }
+    var attempts = 0;
+
+    function tick() {
+      if (++attempts > 45) {
+        activeStepTimer = null;
+        if (onDone) onDone(findNativePagerForTurn(turnIdx));
+        return;
+      }
+      var ctrl = findNativePagerForTurn(turnIdx);
+      if (!ctrl) {
+        activeStepTimer = setTimeout(tick, 220);
+        return;
+      }
+      var clamped = Math.min(Math.max(1, target), ctrl.totalPages);
+      if (ctrl.curPage === clamped) {
+        activeStepTimer = null;
+        if (onDone) onDone(ctrl);
+        return;
+      }
+      var btn = clamped > ctrl.curPage ? ctrl.nextBtn : ctrl.prevBtn;
+      if (!btn || btn.disabled) {
+        activeStepTimer = null;
+        if (onDone) onDone(ctrl);
+        return;
+      }
+      btn.click();
+      activeStepTimer = setTimeout(tick, 140);
+    }
+    tick();
+  }
+
+  /* Child Split-Pane Boot: hide duplicate left sidebar & obey parent window page commands */
+  function initSplitChildPaneBehavior() {
+    if (!IS_SPLIT_CHILD) return;
+    if (document.body) document.body.classList.add('tm-split-child-pane');
+
+    if (document.head && !document.getElementById('tm-split-child-css')) {
+      var cs = document.createElement('style');
+      cs.id = 'tm-split-child-css';
+      cs.textContent = [
+        'body.tm-split-child-pane [data-element-id="sidebar"],',
+        'body.tm-split-child-pane [data-element-id="sidebar-container"],',
+        'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }'
+      ].join('\n');
+      markUI(cs);
+      document.head.appendChild(cs);
+    }
+
+    /* Collapse TypingMind's own sidebar button once if open in the child iframe */
+    var sidebarCollapsed = false;
+    function tryCollapseChildSidebar() {
+      if (sidebarCollapsed) return;
+      var collapseBtn = document.querySelector(
+        'button[data-element-id="sidebar-collapse-button"], button[data-element-id="toggle-sidebar-button"], button[aria-label*="Collapse sidebar"], button[title*="Close sidebar"]'
+      );
+      var sideSearch = document.querySelector('input[placeholder*="Search chats"]');
+      if (collapseBtn && sideSearch && sideSearch.offsetParent !== null) {
+        sidebarCollapsed = true;
+        collapseBtn.click();
+      }
+    }
+
+    var mTurn = (window.location.search || '').match(/[?&]tm_split_turn=(\d+)/);
+    var mPage = (window.location.search || '').match(/[?&]tm_split_page=(\d+)/);
+    var initTurn = mTurn ? parseInt(mTurn[1], 10) : 1;
+    var initPage = mPage ? parseInt(mPage[1], 10) : 0;
+
+    setTimeout(tryCollapseChildSidebar, 400);
+    setTimeout(tryCollapseChildSidebar, 1200);
+
+    if (initPage > 0) {
+      setTimeout(function () {
+        stepNativeTurnToPage(initTurn, initPage, function (ctrl) {
+          try {
+            window.parent.postMessage({
+              type: 'TM_SPLIT_PAGE_ACK',
+              paneNum: SPLIT_PANE_NUM,
+              curPage: ctrl ? ctrl.curPage : initPage,
+              totalPages: ctrl ? ctrl.totalPages : 1
+            }, window.location.origin);
+          } catch (e) {}
+        });
+      }, 650);
+    }
+
+    window.addEventListener('message', function (e) {
+      if (e.origin !== window.location.origin || !e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'TM_SPLIT_GOTO_PAGE') {
+        stepNativeTurnToPage(e.data.turnIdx || 1, e.data.targetPage, function (ctrl) {
+          try {
+            window.parent.postMessage({
+              type: 'TM_SPLIT_PAGE_ACK',
+              paneNum: SPLIT_PANE_NUM,
+              curPage: ctrl ? ctrl.curPage : e.data.targetPage,
+              totalPages: ctrl ? ctrl.totalPages : 1
+            }, window.location.origin);
+          } catch (err) {}
+        });
+      }
+    });
+  }
+
   /* --- Public TMCore API --- */
   window.TMCore = {
     _version: VERSION,
+    isSplitChild: IS_SPLIT_CHILD,
+    splitPaneNum: SPLIT_PANE_NUM,
+    findNativePagerForTurn: findNativePagerForTurn,
+    stepNativeTurnToPage: stepNativeTurnToPage,
     isMobile: isMobileDevice,
     deviceKey: DEVICE_KEY,
     isEnabled: isEnabled,
@@ -1597,11 +1767,13 @@
 
   /* --- Boot Enabled Non-Lazy Modules --- */
   function bootEnabledModules() {
+    initSplitChildPaneBehavior();
     ensureDock();
     syncLazyDocxButton();
 
     var bundlesToLoad = {};
     MODULE_META.forEach(function (m) {
+      if (IS_SPLIT_CHILD && (m.id === 'sideDock' || m.id === 'docxExporter')) return;
       if (isEnabled(m.id) && !m.lazy) {
         bundlesToLoad[m.bundle] = true;
       }

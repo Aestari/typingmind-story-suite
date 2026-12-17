@@ -369,16 +369,18 @@
         row.appendChild(setBtn);
 
         if (showPageTools) {
-          var cmpBtn = document.createElement('button');
-          cmpBtn.type = 'button';
-          cmpBtn.className = 'tm-pml-v7-btn compare';
-          cmpBtn.title = 'Toggle inline 2/3-column side-by-side comparison for Turn #' + turnIdx;
-          cmpBtn.textContent = '⫴ Compare';
-          cmpBtn.onclick = function (e) {
-            e.stopPropagation();
-            Core.openPageCompare(turnIdx, blockEl);
-          };
-          row.appendChild(cmpBtn);
+          if (!Core.isSplitChild) {
+            var cmpBtn = document.createElement('button');
+            cmpBtn.type = 'button';
+            cmpBtn.className = 'tm-pml-v7-btn compare';
+            cmpBtn.title = 'Open 2 or 3 live native TypingMind split columns for Turn #' + turnIdx;
+            cmpBtn.textContent = '⫴ Split';
+            cmpBtn.onclick = function (e) {
+              e.stopPropagation();
+              Core.openPageCompare(turnIdx, blockEl);
+            };
+            row.appendChild(cmpBtn);
+          }
 
           if (showExpDel) {
             var delBtn = document.createElement('button');
