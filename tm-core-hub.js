@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.4';
+  var VERSION = '2.2.5';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -708,7 +708,10 @@
     try { localStorage.setItem(BUST_KEY, now); } catch (e) {}
     showToast('🔄 Clearing cache & reloading latest suite...', 2500);
 
+    var reloaded = false;
     var doReload = function () {
+      if (reloaded) return;
+      reloaded = true;
       var search = (window.location.search || '').replace(/([?&])_tm_r=\d+(&?)/g, function (_m, p1, p2) {
         return p1 === '?' && p2 ? '?' : (p2 ? p1 : '');
       }).replace(/\?$/, '');
@@ -716,26 +719,46 @@
       window.location.replace(window.location.pathname + search + sep + '_tm_r=' + now + (window.location.hash || ''));
     };
 
+    /* Safety timer so reload always fires even on slow mobile networks */
+    setTimeout(doReload, 2800);
+
+    var tasks = [];
+    /* Force browser HTTP cache to re-download root tm-core-hub.js immediately (bypasses GitHub Pages 10-min max-age) */
     try {
-      if (window.caches && typeof window.caches.keys === 'function') {
-        window.caches.keys().then(function (keys) {
-          return Promise.all(keys.map(function (k) {
-            return window.caches.open(k).then(function (cache) {
-              return cache.keys().then(function (reqs) {
-                return Promise.all(reqs.map(function (req) {
-                  if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter/i.test(req.url)) {
-                    return cache.delete(req);
-                  }
-                  return null;
-                }));
-              });
-            }).catch(function () {});
-          }));
-        }).then(doReload, doReload);
-        return;
+      var hubUrl = (resolveBaseUrl() || DEFAULT_BASE_URL) + 'tm-core-hub.js';
+      if (typeof window.fetch === 'function') {
+        tasks.push(window.fetch(hubUrl, { cache: 'reload' }).catch(function () {
+          return window.fetch(hubUrl, { cache: 'reload', mode: 'no-cors' }).catch(function () {});
+        }));
       }
     } catch (e) {}
-    setTimeout(doReload, 80);
+
+    try {
+      if (window.caches && typeof window.caches.keys === 'function') {
+        tasks.push(
+          window.caches.keys().then(function (keys) {
+            return Promise.all(keys.map(function (k) {
+              return window.caches.open(k).then(function (cache) {
+                return cache.keys().then(function (reqs) {
+                  return Promise.all(reqs.map(function (req) {
+                    if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter|tm-page-compare/i.test(req.url)) {
+                      return cache.delete(req);
+                    }
+                    return null;
+                  }));
+                });
+              }).catch(function () {});
+            }));
+          }).catch(function () {})
+        );
+      }
+    } catch (e) {}
+
+    if (tasks.length) {
+      Promise.all(tasks).then(doReload, doReload);
+    } else {
+      setTimeout(doReload, 80);
+    }
   }
 
   function loadBundle(bundleKey) {
@@ -1742,28 +1765,55 @@
       var cs = document.createElement('style');
       cs.id = 'tm-split-child-css';
       cs.textContent = [
+        'body.tm-split-child-pane [data-element-id="nav-container"],',
+        'body.tm-split-child-pane [data-element-id="nav-sidebar-container"],',
+        'body.tm-split-child-pane [data-element-id="side-bar-background"],',
+        'body.tm-split-child-pane [data-element-id="workspace-bar"],',
         'body.tm-split-child-pane [data-element-id="sidebar"],',
-        'body.tm-split-child-pane [data-element-id="sidebar-container"],',
-        'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }',
-        'html body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 16px !important; padding-right: 16px !important; box-sizing: border-box !important; }',
-        'html body.tm-split-child-pane [data-element-id="chat-space-wrapper"] { width: 100% !important; max-width: 100% !important; }'
+        'body.tm-split-child-pane [data-element-id="sidebar-container"] {',
+        '  display: none !important;',
+        '  width: 0 !important;',
+        '  min-width: 0 !important;',
+        '  pointer-events: none !important;',
+        '}',
+        'html body.tm-split-child-pane .tm-split-child-zero-left,',
+        'html body.tm-split-child-pane main,',
+        'html body.tm-split-child-pane [data-element-id="chat-space-background"],',
+        'html body.tm-split-child-pane [data-element-id="chat-space-middle-part"] {',
+        '  margin-left: 0 !important;',
+        '  padding-left: 0 !important;',
+        '  left: 0 !important;',
+        '  width: 100% !important;',
+        '  max-width: 100% !important;',
+        '  box-sizing: border-box !important;',
+        '}',
+        'html body.tm-split-child-pane [data-element-id="response-block"] {',
+        '  padding-left: 48px !important;',
+        '  padding-right: 48px !important;',
+        '  max-width: 100% !important;',
+        '  margin-left: auto !important;',
+        '  margin-right: auto !important;',
+        '  box-sizing: border-box !important;',
+        '}'
       ].join('\n');
       markUI(cs);
       document.head.appendChild(cs);
     }
     ensureSplitFxStyle();
 
-    /* Collapse TypingMind's own sidebar button once if open in the child iframe */
-    var sidebarCollapsed = false;
-    function tryCollapseChildSidebar() {
-      if (sidebarCollapsed) return;
-      var collapseBtn = document.querySelector(
-        'button[data-element-id="sidebar-collapse-button"], button[data-element-id="toggle-sidebar-button"], button[aria-label*="Collapse sidebar"], button[title*="Close sidebar"]'
-      );
-      var sideSearch = document.querySelector('input[placeholder*="Search chats"]');
-      if (collapseBtn && sideSearch && sideSearch.offsetParent !== null) {
-        sidebarCollapsed = true;
-        collapseBtn.click();
+    /* Zero out any parent wrapper left-padding/margin reserved for TypingMind's 50px rail or open sidebar (never touches main Column 1 sidebar setting!) */
+    function stripChildLeftOffsets() {
+      var mainEl = document.querySelector('main') || document.querySelector('[data-element-id="chat-space-background"]');
+      if (!mainEl) return;
+      var cur = mainEl;
+      var steps = 0;
+      while (cur && cur !== document.body && cur !== document.documentElement && steps < 8) {
+        var cs = window.getComputedStyle(cur);
+        if (parseFloat(cs.paddingLeft) > 0 || parseFloat(cs.marginLeft) > 0) {
+          cur.classList.add('tm-split-child-zero-left');
+        }
+        cur = cur.parentElement;
+        steps++;
       }
     }
 
@@ -1788,8 +1838,9 @@
       initSteps.push({ turnIdx: initTurn, page: initPage });
     }
 
-    setTimeout(tryCollapseChildSidebar, 400);
-    setTimeout(tryCollapseChildSidebar, 1200);
+    stripChildLeftOffsets();
+    setTimeout(stripChildLeftOffsets, 300);
+    setTimeout(stripChildLeftOffsets, 1000);
 
     if (initSteps.length > 0) {
       setTimeout(function () {
@@ -1809,6 +1860,7 @@
     }
 
     onDomChange('tm-split-child-lock', function () {
+      stripChildLeftOffsets();
       if (nativePagersLocked) setNativePagersLocked(true);
     }, { debounce: 250, pauseDuringStream: true });
 

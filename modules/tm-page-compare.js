@@ -114,9 +114,12 @@
     '  padding-top: 34px !important;',
     '  box-sizing: border-box !important;',
     '}',
-    'html body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] {',
-    '  padding-left: 16px !important;',
-    '  padding-right: 16px !important;',
+    'html body.' + HOST_CLASS + ' [data-element-id="response-block"] {',
+    '  padding-left: 48px !important;',
+    '  padding-right: 48px !important;',
+    '  max-width: 100% !important;',
+    '  margin-left: auto !important;',
+    '  margin-right: auto !important;',
     '  box-sizing: border-box !important;',
     '}',
     '#' + TOPBAR_ID + ' {',
@@ -230,7 +233,7 @@
   function isValidChatScroller(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.tagName === 'PRE') return false;
-    if (el.closest && el.closest('[data-tm-ui="1"], [data-element-id="sidebar"], [data-element-id="sidebar-container"]')) return false;
+    if (el.closest && el.closest('[data-tm-ui="1"], [data-element-id="nav-sidebar-container"], [data-element-id="side-bar-background"], [data-element-id="sidebar"], [data-element-id="sidebar-container"]')) return false;
     if (el.clientHeight < 150) return false;
     return el.scrollHeight > el.clientHeight + 20;
   }
@@ -240,13 +243,15 @@
     if (doc.__tmLastRealScroller && doc.body && doc.body.contains(doc.__tmLastRealScroller) && isValidChatScroller(doc.__tmLastRealScroller)) {
       return doc.__tmLastRealScroller;
     }
+    var midPart = doc.querySelector('[data-element-id="chat-space-middle-part"]');
+    if (midPart && isValidChatScroller(midPart)) return midPart;
     var msgCont = doc.querySelector('[data-element-id="chat-messages-container"]');
     var cur = msgCont;
     while (cur && cur !== doc.body && cur !== doc.documentElement) {
       if (isValidChatScroller(cur)) return cur;
       cur = cur.parentElement;
     }
-    var wrap = doc.querySelector('[data-element-id="chat-space-wrapper"]') || doc.querySelector('main');
+    var wrap = doc.querySelector('[data-element-id="chat-space-background"]') || doc.querySelector('[data-element-id="chat-space-wrapper"]') || doc.querySelector('main');
     if (wrap) {
       if (isValidChatScroller(wrap)) return wrap;
       var innerDivs = wrap.querySelectorAll('div');
@@ -357,7 +362,7 @@
       rebuildChildIframes();
       renderTopbarAndArrows();
     }
-    var chatWrap = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
+    var chatWrap = document.querySelector('[data-element-id="chat-space-background"]') || document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
     var leftEdge = 0;
     if (chatWrap) {
       var r = chatWrap.getBoundingClientRect();
@@ -857,7 +862,7 @@
     }
 
     /* Watch left sidebar open/close so columns resize automatically without ever hiding the sidebar! */
-    var chatWrap = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
+    var chatWrap = document.querySelector('[data-element-id="chat-space-background"]') || document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
     if (window.ResizeObserver && chatWrap) {
       chatResizeObs = new ResizeObserver(function () { syncSplitGeometry(); });
       chatResizeObs.observe(chatWrap);
@@ -879,19 +884,70 @@
   }
 
   /* =====================================================================
-     PART 2: GUARDED SINGLE-PAGE DELETE (Prompt + Paired Answer) & UNDO
+     PART 2: GUARDED SINGLE-PAGE DELETE (TypingMind `threads[]` Schema) & UNDO
      ===================================================================== */
-  function loadSiblingPagesForDelete(turnIdx, blockEl, callback) {
-    var needles = extractProseNeedles(blockEl);
-    var urlChatIds = getActiveChatIdCandidatesFromUrl();
-    if (!window.indexedDB) { callback({ error: 'Browser database unavailable.', pages: [] }); return; }
+  function extractPlainContent(c) {
+    if (!c) return '';
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      return c.map(function (part) {
+        if (typeof part === 'string') return part;
+        if (part && typeof part.text === 'string') return part.text;
+        return '';
+      }).filter(Boolean).join('\n');
+    }
+    if (typeof c === 'object' && typeof c.text === 'string') return c.text;
+    return '';
+  }
 
+  function readChatRecordFromKeyval(chatKeyInDB, callback) {
+    if (!window.indexedDB) { callback({ error: 'Browser database unavailable.' }); return; }
     var req = window.indexedDB.open('keyval-store');
-    req.onerror = function () { callback({ error: 'Could not open TypingMind storage.', pages: [] }); };
+    req.onerror = function () { callback({ error: 'Could not open TypingMind storage.' }); };
     req.onsuccess = function (e) {
       try {
         var db = e.target.result;
-        if (!db.objectStoreNames.contains('keyval')) { callback({ error: 'TypingMind chat store not found.', pages: [] }); return; }
+        if (!db.objectStoreNames.contains('keyval')) { callback({ error: 'TypingMind chat store not found.' }); return; }
+        var tx = db.transaction('keyval', 'readonly');
+        var g = tx.objectStore('keyval').get(chatKeyInDB);
+        g.onsuccess = function () {
+          if (!g.result || typeof g.result !== 'object') { callback({ error: 'Chat record not found.' }); return; }
+          callback({ error: '', key: chatKeyInDB, chatObj: g.result });
+        };
+        g.onerror = function () { callback({ error: 'Could not read chat record.' }); };
+      } catch (err) {
+        callback({ error: 'Storage read error: ' + err.message });
+      }
+    };
+  }
+
+  function writeChatRecordToKeyval(chatKeyInDB, updatedChat, callback) {
+    var req = window.indexedDB.open('keyval-store');
+    req.onerror = function () { callback('Could not open TypingMind storage for writing.'); };
+    req.onsuccess = function (e) {
+      try {
+        var db = e.target.result;
+        var tx = db.transaction('keyval', 'readwrite');
+        tx.objectStore('keyval').put(updatedChat, chatKeyInDB);
+        tx.oncomplete = function () { callback(''); };
+        tx.onerror = function () { callback('IndexedDB write transaction failed.'); };
+      } catch (err) {
+        callback('Delete write failed: ' + err.message);
+      }
+    };
+  }
+
+  function locateActiveChatRecord(blockEl, callback) {
+    var needles = extractProseNeedles(blockEl);
+    var urlChatIds = getActiveChatIdCandidatesFromUrl();
+    if (!window.indexedDB) { callback({ error: 'Browser database unavailable.' }); return; }
+
+    var req = window.indexedDB.open('keyval-store');
+    req.onerror = function () { callback({ error: 'Could not open TypingMind storage.' }); };
+    req.onsuccess = function (e) {
+      try {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains('keyval')) { callback({ error: 'TypingMind chat store not found.' }); return; }
         var tx = db.transaction('keyval', 'readonly');
         var store = tx.objectStore('keyval');
         var directHits = [];
@@ -905,7 +961,7 @@
         tx.oncomplete = function () {
           var validDirect = directHits.find(function (h) { return Array.isArray(h.val.messages) || !!h.val.messageMap; });
           if (validDirect) {
-            extractBranchMeta(validDirect.key, validDirect.val, turnIdx, needles, callback);
+            callback({ error: '', key: validDirect.key, chatObj: validDirect.val, needles: needles });
             return;
           }
           var tx2 = db.transaction('keyval', 'readonly');
@@ -931,111 +987,146 @@
               }
               if (score > bestScore) { bestScore = score; bestIdx = i; }
             }
-            if (bestIdx === -1) { callback({ error: 'Could not locate this chat in TypingMind storage.', pages: [] }); return; }
-            extractBranchMeta(keys[bestIdx], vals[bestIdx], turnIdx, needles, callback);
+            if (bestIdx === -1) { callback({ error: 'Could not locate this chat in TypingMind storage.' }); return; }
+            callback({ error: '', key: keys[bestIdx], chatObj: vals[bestIdx], needles: needles });
           };
         };
       } catch (err) {
-        callback({ error: 'Storage read error: ' + err.message, pages: [] });
+        callback({ error: 'Storage read error: ' + err.message });
       }
     };
   }
 
-  function extractBranchMeta(chatKeyInDB, chatObj, turnIdx, needles, callback) {
-    var isMapFormat = !Array.isArray(chatObj.messages) && !!chatObj.messageMap;
-    var allMsgs = (isMapFormat ? Object.values(chatObj.messageMap) : (chatObj.messages || [])).filter(function (m) { return m && typeof m === 'object'; });
-    var msgById = {};
-    var childrenByParent = {};
-
-    function parentKeyOf(m) {
-      if (!m) return '__ROOT__';
-      if (m.parentId !== undefined && m.parentId !== null && m.parentId !== '') return String(m.parentId);
-      if (m.parentMessageId !== undefined && m.parentMessageId !== null && m.parentMessageId !== '') return String(m.parentMessageId);
-      if (m.parent !== undefined && m.parent !== null && m.parent !== '') return String(m.parent);
-      return '__ROOT__';
+  function analyzeActiveTurnForDelete(chatObj, turnIdx, needles) {
+    if (!chatObj || !Array.isArray(chatObj.messages) || !chatObj.messages.length) {
+      return { error: 'Chat message list not found.' };
     }
+    var msgs = chatObj.messages;
 
-    allMsgs.forEach(function (m) {
-      if (m.id !== undefined && m.id !== null) msgById[String(m.id)] = m;
-      var pid = parentKeyOf(m);
-      if (!childrenByParent[pid]) childrenByParent[pid] = [];
-      childrenByParent[pid].push(m);
-    });
-
-    function countDescendants(startId) {
-      if (startId === undefined || startId === null) return 0;
-      var count = 0;
-      var stack = (childrenByParent[String(startId)] || []).slice();
-      var seen = {};
-      while (stack.length && count < 500) {
-        var cur = stack.pop();
-        if (!cur || cur.id === undefined || seen[String(cur.id)]) continue;
-        seen[String(cur.id)] = true;
-        count++;
-        var kids = childrenByParent[String(cur.id)] || [];
-        for (var k = 0; k < kids.length; k++) stack.push(kids[k]);
-      }
-      return count;
-    }
-
-    var activeAiMsg = null;
+    /* 1. Locate the active assistant message matching this blockEl (or turnIdx-th assistant) */
+    var aiIdx = -1;
     var bestSc = 0;
-    allMsgs.forEach(function (m) {
-      if (m.role !== 'assistant') return;
+    var aiIndices = [];
+    for (var i = 0; i < msgs.length; i++) {
+      var m = msgs[i];
+      if (!m || m.role !== 'assistant') continue;
+      aiIndices.push(i);
       var low = normSpaces(getMsgPlainContent(m));
       var sc = 0;
-      needles.forEach(function (nd) { if (nd && low.indexOf(nd) !== -1) sc += 2; });
-      if (sc > bestSc) { bestSc = sc; activeAiMsg = m; }
-    });
-    if (!activeAiMsg) {
-      callback({ error: 'Could not locate this reply inside chat storage.', pages: [] });
-      return;
+      for (var n = 0; n < needles.length; n++) {
+        if (needles[n] && low.indexOf(needles[n]) !== -1) sc += 2;
+      }
+      if (sc > bestSc) { bestSc = sc; aiIdx = i; }
+    }
+    if (aiIdx === -1 && turnIdx >= 1 && aiIndices[turnIdx - 1] !== undefined) {
+      aiIdx = aiIndices[turnIdx - 1];
     }
 
-    var aiParentId = parentKeyOf(activeAiMsg);
-    var aiSiblings = (childrenByParent[aiParentId] || []).filter(function (m) { return m.role === 'assistant'; });
-    var pages = [];
-
-    if (aiSiblings.length > 1) {
-      var sharedPrompt = msgById[aiParentId] || null;
-      aiSiblings.forEach(function (aiM, idx) {
-        pages.push({
-          pageNumber: idx + 1,
-          branchKind: 'assistant_siblings',
-          assistantMsgId: aiM.id,
-          deleteIds: [aiM.id],
-          promptText: getMsgPlainContent(sharedPrompt),
-          assistantText: getMsgPlainContent(aiM),
-          downstreamCount: countDescendants(aiM.id),
-          modelName: (Core && Core.getModelForTurn(turnIdx, idx + 1)) || (aiM.model || '')
-        });
-      });
-    } else {
-      var parentUserMsg = msgById[aiParentId] || null;
-      var grandParentId = parentUserMsg ? parentKeyOf(parentUserMsg) : '__ROOT__';
-      var userSiblings = (childrenByParent[grandParentId] || []).filter(function (m) { return m.role === 'user'; });
-      if (userSiblings.length > 1) {
-        userSiblings.forEach(function (uM, idx) {
-          var uKids = uM.id !== undefined ? (childrenByParent[String(uM.id)] || []) : [];
-          var pairedAi = uKids.find(function (k) { return k && k.role === 'assistant'; }) || null;
-          var delIds = [];
-          if (uM.id !== undefined && uM.id !== null) delIds.push(uM.id);
-          if (pairedAi && pairedAi.id !== undefined && pairedAi.id !== null) delIds.push(pairedAi.id);
-          pages.push({
-            pageNumber: idx + 1,
-            branchKind: 'user_siblings',
-            assistantMsgId: pairedAi ? pairedAi.id : null,
-            deleteIds: delIds,
-            promptText: getMsgPlainContent(uM),
-            assistantText: getMsgPlainContent(pairedAi),
-            downstreamCount: pairedAi ? countDescendants(pairedAi.id) : 0,
-            modelName: (Core && Core.getModelForTurn(turnIdx, idx + 1)) || (pairedAi && pairedAi.model ? pairedAi.model : '')
-          });
-        });
+    /* 2. Locate the paired user prompt message right before aiIdx (or turnIdx-th user message) */
+    var userIdx = -1;
+    if (aiIdx > 0) {
+      for (var u = aiIdx - 1; u >= 0; u--) {
+        if (msgs[u] && msgs[u].role === 'user') { userIdx = u; break; }
       }
     }
+    if (userIdx === -1) {
+      var userIndices = [];
+      for (var k = 0; k < msgs.length; k++) {
+        if (msgs[k] && msgs[k].role === 'user') userIndices.push(k);
+      }
+      if (turnIdx >= 1 && userIndices[turnIdx - 1] !== undefined) userIdx = userIndices[turnIdx - 1];
+    }
 
-    callback({ error: '', pages: pages, chatKeyInDB: chatKeyInDB, chatObj: chatObj, isMapFormat: isMapFormat });
+    var userMsg = userIdx !== -1 ? msgs[userIdx] : null;
+    var aiMsg = aiIdx !== -1 ? msgs[aiIdx] : null;
+
+    /* 3. Determine which message owns the sibling `threads[]` array */
+    var holderKind = '';
+    var holderIdx = -1;
+    var holderMsg = null;
+
+    if (userMsg && Array.isArray(userMsg.threads) && userMsg.threads.length >= 1) {
+      holderKind = 'user_threads';
+      holderIdx = userIdx;
+      holderMsg = userMsg;
+    } else if (aiMsg && Array.isArray(aiMsg.threads) && aiMsg.threads.length >= 1) {
+      holderKind = 'assistant_threads';
+      holderIdx = aiIdx;
+      holderMsg = aiMsg;
+    } else {
+      return { error: 'Single page only (no alternate threads attached to this turn).' };
+    }
+
+    var totalPagesInDB = 1 + holderMsg.threads.length;
+    var lastTurnMsgIdx = aiIdx !== -1 ? aiIdx : userIdx;
+    var downstreamCount = Math.max(0, msgs.length - (lastTurnMsgIdx + 1));
+
+    return {
+      error: '',
+      holderKind: holderKind,
+      holderIdx: holderIdx,
+      userIdx: userIdx,
+      aiIdx: aiIdx,
+      totalPages: totalPagesInDB,
+      downstreamCount: downstreamCount,
+      promptText: userMsg ? getMsgPlainContent(userMsg) : '',
+      assistantText: aiMsg ? getMsgPlainContent(aiMsg) : '',
+      fingerprint: {
+        aiUuid: aiMsg && aiMsg.uuid ? String(aiMsg.uuid) : '',
+        aiId: aiMsg && aiMsg.id ? String(aiMsg.id) : '',
+        aiNorm: normSpaces(aiMsg ? getMsgPlainContent(aiMsg) : '').slice(0, 180),
+        promptNorm: normSpaces(userMsg ? getMsgPlainContent(userMsg) : '').slice(0, 180)
+      }
+    };
+  }
+
+  function findMatchingInactiveThreadIndex(threads, fp) {
+    if (!Array.isArray(threads) || !threads.length) return { idx: -1, score: 0, downstream: 0 };
+    var bestIdx = -1;
+    var bestScore = 0;
+    var bestDownstream = 0;
+
+    for (var i = 0; i < threads.length; i++) {
+      var th = threads[i];
+      if (!th || typeof th !== 'object') continue;
+      var thMsgs = Array.isArray(th.messages) ? th.messages : [];
+      var thAi = thMsgs.find(function (m) { return m && m.role === 'assistant'; }) || thMsgs[0] || null;
+      var sc = 0;
+
+      if (thAi) {
+        if (fp.aiUuid && thAi.uuid && String(thAi.uuid) === fp.aiUuid) sc += 1000;
+        if (fp.aiId && thAi.id && String(thAi.id) === fp.aiId) sc += 900;
+        if (fp.aiNorm) {
+          var thAiNorm = normSpaces(getMsgPlainContent(thAi)).slice(0, 180);
+          if (thAiNorm && thAiNorm === fp.aiNorm) sc += 400;
+          else if (thAiNorm && (thAiNorm.indexOf(fp.aiNorm.slice(0, 80)) !== -1 || fp.aiNorm.indexOf(thAiNorm.slice(0, 80)) !== -1)) sc += 200;
+        }
+      }
+      if (fp.promptNorm && th.userMessageContent !== undefined) {
+        var thPrNorm = normSpaces(extractPlainContent(th.userMessageContent)).slice(0, 180);
+        if (thPrNorm && thPrNorm === fp.promptNorm) sc += 120;
+      }
+
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = i;
+        bestDownstream = Math.max(0, thMsgs.length - 1);
+      }
+    }
+    return { idx: bestIdx, score: bestScore, downstream: bestDownstream };
+  }
+
+  function finishDeleteReload(pageNum) {
+    if (Core) Core.showToast('🗑️ Deleted Page ' + pageNum + ' — reloading chat...', 2200);
+    setTimeout(function () {
+      try {
+        if (Core && Core.isSplitChild && window.top && window.top.location) {
+          window.top.location.reload();
+          return;
+        }
+      } catch (e) {}
+      window.location.reload();
+    }, 350);
   }
 
   function confirmAndDeletePage(turnIdx, pageNum, blockEl) {
@@ -1044,34 +1135,35 @@
       return;
     }
 
-    loadSiblingPagesForDelete(turnIdx, blockEl, function (res) {
-      if (res.error || res.pages.length <= 1) {
-        alert('Could not locate multiple sibling pages in browser storage: ' + (res.error || 'Single page only'));
+    locateActiveChatRecord(blockEl, function (loc) {
+      if (loc.error) {
+        alert('Could not locate this chat in browser storage: ' + loc.error);
         return;
       }
-      var target = res.pages.find(function (p) { return p.pageNumber === parseInt(pageNum, 10); });
-      if (!target || !target.deleteIds.length) {
-        alert('Could not locate Page ' + pageNum + ' in browser storage.');
+      var info = analyzeActiveTurnForDelete(loc.chatObj, turnIdx, loc.needles || []);
+      if (info.error) {
+        alert('Could not locate multiple sibling pages in browser storage: ' + info.error);
         return;
       }
-      if (target.downstreamCount > 0) {
+      if (info.downstreamCount > 0) {
         alert(
-          '⚠️ Safety Lock: Page ' + target.pageNumber + ' has ' + target.downstreamCount +
-          ' later reply/turn(s) branching below it.\n\n' +
-          'Single-Page Delete is blocked on branches with downstream chapters so you never lose later story turns.'
+          '⚠️ Safety Lock: Page ' + pageNum + ' has ' + info.downstreamCount +
+          ' later message(s) below it.\n\n' +
+          'Single-Page Delete is blocked on branches with follow-up turns so you never lose later story chapters.'
         );
         return;
       }
 
-      var previewPrompt = (target.promptText || '').replace(/\s+/g, ' ').slice(0, 110);
-      var previewAns = (target.assistantText || '').replace(/\s+/g, ' ').slice(0, 140);
-      var scopeNote = target.branchKind === 'user_siblings'
+      var modelName = (Core && Core.getModelForTurn(turnIdx, pageNum)) || 'Unknown';
+      var previewPrompt = (info.promptText || '').replace(/\s+/g, ' ').slice(0, 110);
+      var previewAns = (info.assistantText || '').replace(/\s+/g, ' ').slice(0, 140);
+      var scopeNote = info.holderKind === 'user_threads'
         ? 'BOTH this page\'s prompt AND its paired AI reply'
         : 'this regenerated AI reply (keeping the shared prompt for the other pages)';
 
       if (!window.confirm(
-        '🗑️ Delete Page ' + target.pageNumber + ' of ' + res.pages.length + '?\n\n' +
-        '• Model: ' + (target.modelName || 'Unknown') + '\n' +
+        '🗑️ Delete Page ' + pageNum + ' of ' + info.totalPages + '?\n\n' +
+        '• Model: ' + modelName + '\n' +
         '• Status: 🍂 Dead-end leaf (0 replies below)\n' +
         '• Action: Removes ' + scopeNote + '.\n\n' +
         (previewPrompt ? ('Prompt: "' + previewPrompt + '…"\n') : '') +
@@ -1079,50 +1171,107 @@
         'An automatic Undo Backup is saved in 🧩 Hub → Settings before deleting, and the page will reload.'
       )) return;
 
+      /* Save automatic full Undo Backup before making any change */
       try {
         localStorage.setItem(BACKUP_KEY, JSON.stringify({
           savedAt: Date.now(),
-          chatKeyInDB: res.chatKeyInDB,
-          deletedPage: target.pageNumber,
-          chatSnapshot: res.chatObj
+          chatKeyInDB: loc.key,
+          deletedPage: pageNum,
+          chatSnapshot: loc.chatObj
         }));
       } catch (e) {}
 
-      var delSet = {};
-      target.deleteIds.forEach(function (id) { delSet[String(id)] = true; });
+      /* Strategy 1 (Zero-Format-Risk Native Switch):
+         Click TypingMind's own < (or >) pager button once so TypingMind itself
+         moves the target page into `threads[]` and promotes the neighbor page cleanly.
+         Then splice ONLY that 1 inactive entry out of `threads[]`! */
+      var pager = (Core && typeof Core.findNativePagerForTurn === 'function')
+        ? Core.findNativePagerForTurn(turnIdx)
+        : null;
+      var switchBtn = null;
+      if (pager) {
+        if (pager.curPage > 1 && pager.prevBtn && !pager.prevBtn.disabled) switchBtn = pager.prevBtn;
+        else if (pager.nextBtn && !pager.nextBtn.disabled) switchBtn = pager.nextBtn;
+      }
 
-      var updatedChat = JSON.parse(JSON.stringify(res.chatObj));
-      if (res.isMapFormat && updatedChat.messageMap) {
-        Object.keys(updatedChat.messageMap).forEach(function (k) {
-          var m = updatedChat.messageMap[k];
-          if (delSet[String(k)] || (m && delSet[String(m.id)])) delete updatedChat.messageMap[k];
-        });
-      } else if (Array.isArray(updatedChat.messages)) {
-        updatedChat.messages = updatedChat.messages.filter(function (m) {
-          return !(m && delSet[String(m.id)]);
+      function runDirectPromotionFallback() {
+        var fresh = JSON.parse(JSON.stringify(loc.chatObj));
+        var holder = fresh.messages && fresh.messages[info.holderIdx];
+        if (!holder || !Array.isArray(holder.threads) || !holder.threads.length) {
+          alert('Delete aborted safely: sibling threads could not be verified.');
+          return;
+        }
+        var promoteIdx = Math.max(0, holder.threads.length - 1);
+        var promoted = holder.threads.splice(promoteIdx, 1)[0];
+        if (info.holderKind === 'user_threads') {
+          if (promoted.userMessageContent !== undefined) {
+            if (typeof holder.content === 'string' && Array.isArray(promoted.userMessageContent)) {
+              var plain = extractPlainContent(promoted.userMessageContent);
+              holder.content = plain || promoted.userMessageContent;
+            } else {
+              holder.content = promoted.userMessageContent;
+            }
+          }
+          if (promoted.userMessageOutputSettings !== undefined) {
+            holder.outputSettings = promoted.userMessageOutputSettings;
+          }
+          if (promoted.createdAt !== undefined) holder.createdAt = promoted.createdAt;
+          fresh.messages = fresh.messages.slice(0, info.holderIdx + 1).concat(Array.isArray(promoted.messages) ? promoted.messages : []);
+        } else {
+          var repMsgs = Array.isArray(promoted.messages) && promoted.messages.length ? promoted.messages : [promoted];
+          fresh.messages = fresh.messages.slice(0, info.holderIdx).concat(repMsgs);
+        }
+        fresh.updatedAt = new Date();
+        writeChatRecordToKeyval(loc.key, fresh, function (wErr) {
+          if (wErr) { alert(wErr); return; }
+          finishDeleteReload(pageNum);
         });
       }
 
-      var surviving = res.pages.find(function (p) { return p.pageNumber !== target.pageNumber; });
-      if (surviving && surviving.assistantMsgId) {
-        if (updatedChat.currentMessageId && delSet[String(updatedChat.currentMessageId)]) updatedChat.currentMessageId = surviving.assistantMsgId;
-        if (updatedChat.activeMessageId && delSet[String(updatedChat.activeMessageId)]) updatedChat.activeMessageId = surviving.assistantMsgId;
+      if (!switchBtn) {
+        runDirectPromotionFallback();
+        return;
       }
-      if (typeof updatedChat.updatedAt === 'number') updatedChat.updatedAt = Date.now();
-      else if (typeof updatedChat.updatedAt === 'string') updatedChat.updatedAt = new Date().toISOString();
 
-      var writeReq = window.indexedDB.open('keyval-store');
-      writeReq.onsuccess = function (ev) {
-        try {
-          var db = ev.target.result;
-          var tx = db.transaction('keyval', 'readwrite');
-          tx.objectStore('keyval').put(updatedChat, res.chatKeyInDB);
-          tx.oncomplete = function () {
-            if (Core) Core.showToast('🗑️ Deleted Page ' + target.pageNumber + ' — reloading chat...', 2000);
-            setTimeout(function () { window.location.reload(); }, 350);
-          };
-        } catch (err) { alert('Delete failed: ' + err.message); }
-      };
+      /* Temporarily unlock native pagers if Sequential Split mode had them locked */
+      if (Core && typeof Core.setNativePagersLocked === 'function') {
+        Core.setNativePagersLocked(false);
+      }
+      if (Core) Core.showToast('🗑️ Switching page & removing Page ' + pageNum + '...', 2500);
+      switchBtn.click();
+
+      /* Poll IndexedDB briefly for TypingMind to flush the page switch into `threads[]` */
+      var pollCount = 0;
+      function pollAndSplice() {
+        pollCount++;
+        readChatRecordFromKeyval(loc.key, function (rd) {
+          if (!rd.error && rd.chatObj && Array.isArray(rd.chatObj.messages)) {
+            var hMsg = rd.chatObj.messages[info.holderIdx];
+            if (hMsg && Array.isArray(hMsg.threads) && hMsg.threads.length) {
+              var found = findMatchingInactiveThreadIndex(hMsg.threads, info.fingerprint);
+              if (found.idx !== -1 && found.score >= 200) {
+                if (found.downstream > 0) {
+                  alert('⚠️ Safety Lock: Verified ' + found.downstream + ' downstream turn(s) inside this thread. Delete cancelled.');
+                  return;
+                }
+                hMsg.threads.splice(found.idx, 1);
+                rd.chatObj.updatedAt = new Date();
+                writeChatRecordToKeyval(loc.key, rd.chatObj, function (wErr) {
+                  if (wErr) { alert(wErr); return; }
+                  finishDeleteReload(pageNum);
+                });
+                return;
+              }
+            }
+          }
+          if (pollCount < 7) {
+            setTimeout(pollAndSplice, 260);
+          } else {
+            runDirectPromotionFallback();
+          }
+        });
+      }
+      setTimeout(pollAndSplice, 320);
     });
   }
 
@@ -1136,19 +1285,13 @@
     var when = new Date(bak.savedAt || Date.now()).toLocaleString();
     if (!window.confirm('↩️ Restore chat snapshot from before deleting Page ' + bak.deletedPage + ' (' + when + ')?\n\nThe page will reload immediately.')) return;
 
-    var writeReq = window.indexedDB.open('keyval-store');
-    writeReq.onsuccess = function (ev) {
-      try {
-        var db = ev.target.result;
-        var tx = db.transaction('keyval', 'readwrite');
-        tx.objectStore('keyval').put(bak.chatSnapshot, bak.chatKeyInDB);
-        tx.oncomplete = function () {
-          try { localStorage.removeItem(BACKUP_KEY); } catch (e) {}
-          if (Core) Core.showToast('↩️ Restored deleted page — reloading...', 2000);
-          setTimeout(function () { window.location.reload(); }, 350);
-        };
-      } catch (err) { alert('Restore failed: ' + err.message); }
-    };
+    bak.chatSnapshot.updatedAt = new Date();
+    writeChatRecordToKeyval(bak.chatKeyInDB, bak.chatSnapshot, function (wErr) {
+      if (wErr) { alert('Restore failed: ' + wErr); return; }
+      try { localStorage.removeItem(BACKUP_KEY); } catch (e) {}
+      if (Core) Core.showToast('↩️ Restored deleted page — reloading...', 2000);
+      setTimeout(function () { window.location.reload(); }, 350);
+    });
   }
 
   /* =====================================================================
