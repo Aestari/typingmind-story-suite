@@ -42,7 +42,10 @@
 
     var LAB_CSS = [
       '#' + MODAL_ID + ' { position: fixed; inset: 0; z-index: 10040; background: rgba(0, 0, 0, 0.74); display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
-      '#' + MODAL_ID + '.sidebar-dock { inset: 0 0 0 auto; width: min(560px, 94vw); background: transparent; padding: 0; justify-content: flex-end; pointer-events: auto; }',
+      '#' + MODAL_ID + '.sidebar-dock { inset: 0 0 0 auto; width: var(--tm-sl-sidebar-w, 460px); max-width: 94vw; background: transparent; padding: 0; justify-content: flex-end; pointer-events: auto; }',
+      '.tm-lab-resize-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 10; background: transparent; transition: background-color 0.15s; }',
+      '.tm-lab-resize-grip:hover, .tm-lab-resize-grip.dragging { background: rgba(167, 139, 250, 0.55); }',
+      '.tm-lab-mark { background: rgba(245, 158, 11, 0.28); color: #fef08a; border-bottom: 1.5px solid rgba(251, 191, 36, 0.75); border-radius: 3px; padding: 0 2px; font-weight: 600; }',
       '.tm-lab-shell { width: min(1060px, 96vw); height: min(88vh, 860px); background: #141418; border: 1px solid rgba(167, 139, 250, 0.45); border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.82); display: flex; flex-direction: column; overflow: hidden; }',
       '#' + MODAL_ID + '.sidebar-dock .tm-lab-shell { width: 100%; height: 100vh; border-radius: 0; border-right: none; border-top: none; border-bottom: none; border-left: 2px solid rgba(167, 139, 250, 0.5); }',
       '.tm-lab-win-shell { width: 100vw; height: 100vh; background: #141418; display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
@@ -321,13 +324,13 @@
     }
 
     function loadFoldersAndChatsFromIDB(callback) {
-      if (!window.indexedDB) { callback({ folders: [], chats: [] }); return; }
+      if (!window.indexedDB) { callback({ folders: [], folderDescendants: {}, chats: [] }); return; }
       var req = window.indexedDB.open('keyval-store');
-      req.onerror = function () { callback({ folders: [], chats: [] }); };
+      req.onerror = function () { callback({ folders: [], folderDescendants: {}, chats: [] }); };
       req.onsuccess = function (e) {
         try {
           var db = e.target.result;
-          if (!db.objectStoreNames.contains('keyval')) { callback({ folders: [], chats: [] }); return; }
+          if (!db.objectStoreNames.contains('keyval')) { callback({ folders: [], folderDescendants: {}, chats: [] }); return; }
           var tx = db.transaction('keyval', 'readonly');
           var st = tx.objectStore('keyval');
           var kReq = st.getAllKeys();
@@ -335,32 +338,58 @@
           tx.oncomplete = function () {
             var keys = kReq.result || [];
             var vals = vReq.result || [];
-            var folderNames = {};
+            var folderMetaById = {};
             var chats = [];
 
-            /* Try reading TypingMind folder names from localStorage */
+            function registerFolderMeta(f) {
+              if (!f || typeof f !== 'object') return;
+              var id = f.id || f.folderID || f.folderId;
+              if (!id) return;
+              var sid = String(id);
+              var title = (f.title || f.name || f.label || '').trim();
+              var parentId = f.parentID || f.parentId || f.parentFolderID || f.parentFolderId || f.parent || '';
+              if (!folderMetaById[sid]) folderMetaById[sid] = { id: sid, title: '', parentId: '' };
+              if (title) folderMetaById[sid].title = title;
+              if (parentId) folderMetaById[sid].parentId = String(parentId);
+            }
+
+            /* 1. Read TypingMind folder tree from localStorage */
             try {
               for (var i = 0; i < localStorage.length; i++) {
                 var lk = localStorage.key(i) || '';
                 if (/folder/i.test(lk) && lk.indexOf('tm_') !== 0) {
                   var parsed = JSON.parse(localStorage.getItem(lk) || 'null');
-                  if (Array.isArray(parsed)) {
-                    parsed.forEach(function (f) {
-                      if (f && f.id && (f.title || f.name)) folderNames[String(f.id)] = f.title || f.name;
-                    });
+                  if (Array.isArray(parsed)) parsed.forEach(registerFolderMeta);
+                  else if (parsed && typeof parsed === 'object') {
+                    registerFolderMeta(parsed);
+                    Object.keys(parsed).forEach(function (pk) { registerFolderMeta(parsed[pk]); });
                   }
                 }
               }
             } catch (err) {}
 
-            var folderCounts = {};
+            /* 2. Read TypingMind folder tree & chats from IndexedDB keyval-store (TM_useFolders, FOLDER_*, CHAT_*) */
+            var directCounts = {};
             for (var j = 0; j < keys.length; j++) {
-              var k = String(keys[j]);
+              var k = String(keys[j] || '');
               var v = vals[j];
-              if (k.indexOf('CHAT_') !== 0 || !v || typeof v !== 'object') continue;
-              if (v.deletedAt) continue;
+              if (!v) continue;
+
+              if (k === 'TM_useFolders' || k.indexOf('FOLDER_') === 0 || /folders/i.test(k)) {
+                if (Array.isArray(v)) v.forEach(registerFolderMeta);
+                else if (typeof v === 'object') {
+                  registerFolderMeta(v);
+                  Object.keys(v).forEach(function (vk) { registerFolderMeta(v[vk]); });
+                }
+                continue;
+              }
+
+              if (k.indexOf('CHAT_') !== 0 || typeof v !== 'object' || v.deletedAt) continue;
               var fid = v.folderID ? String(v.folderID) : '__UNFILED__';
-              folderCounts[fid] = (folderCounts[fid] || 0) + 1;
+              directCounts[fid] = (directCounts[fid] || 0) + 1;
+              if (fid !== '__UNFILED__' && !folderMetaById[fid]) {
+                folderMetaById[fid] = { id: fid, title: (state.folderAliases && state.folderAliases[fid]) || ('Folder ' + fid.slice(0, 8)), parentId: '' };
+              }
               chats.push({
                 id: v.chatID || v.id || k.slice(5),
                 title: v.chatTitle || 'Untitled Chat',
@@ -370,19 +399,149 @@
               });
             }
 
-            var folders = Object.keys(folderCounts).map(function (fid) {
-              var label = fid === '__UNFILED__'
-                ? 'Unfiled Chats'
-                : (folderNames[fid] || (state.folderAliases && state.folderAliases[fid]) || ('Folder ' + fid.slice(0, 8)));
-              return { id: fid, label: label, count: folderCounts[fid] };
-            }).sort(function (a, b) { return b.count - a.count; });
+            /* 3. Build true nested parent -> child folder hierarchy & recursive chat counts */
+            var childrenByParent = {};
+            Object.keys(folderMetaById).forEach(function (fid) {
+              var m = folderMetaById[fid];
+              var pid = (m.parentId && folderMetaById[m.parentId] && m.parentId !== fid) ? m.parentId : '__ROOT__';
+              if (!childrenByParent[pid]) childrenByParent[pid] = [];
+              childrenByParent[pid].push(fid);
+            });
 
-            callback({ folders: folders, chats: chats });
+            var folderDescendants = {};
+            function computeDescendants(fid, seen) {
+              if (folderDescendants[fid]) return folderDescendants[fid];
+              var set = {};
+              set[fid] = true;
+              seen[fid] = true;
+              (childrenByParent[fid] || []).forEach(function (cid) {
+                if (seen[cid]) return;
+                var sub = computeDescendants(cid, seen);
+                Object.keys(sub).forEach(function (sk) { set[sk] = true; });
+              });
+              folderDescendants[fid] = set;
+              return set;
+            }
+            Object.keys(folderMetaById).forEach(function (fid) { computeDescendants(fid, {}); });
+
+            function recursiveCount(fid) {
+              var desc = folderDescendants[fid] || {};
+              var total = 0;
+              Object.keys(desc).forEach(function (did) { total += (directCounts[did] || 0); });
+              return total;
+            }
+
+            var flatFolders = [];
+            function walkTree(parentKey, depth) {
+              var kids = (childrenByParent[parentKey] || []).slice().sort(function (a, b) {
+                return (folderMetaById[a].title || '').localeCompare(folderMetaById[b].title || '');
+              });
+              kids.forEach(function (fid) {
+                var rc = recursiveCount(fid);
+                var m = folderMetaById[fid];
+                var indent = depth > 0 ? (new Array(depth + 1).join('\u00A0\u00A0\u00A0') + '└ ') : '';
+                flatFolders.push({
+                  id: fid,
+                  label: m.title || ('Folder ' + fid.slice(0, 8)),
+                  displayLabel: indent + '📁 ' + (m.title || ('Folder ' + fid.slice(0, 8))) + ' (' + rc + ')',
+                  depth: depth,
+                  count: rc
+                });
+                walkTree(fid, depth + 1);
+              });
+            }
+            walkTree('__ROOT__', 0);
+
+            if (directCounts.__UNFILED__) {
+              flatFolders.push({
+                id: '__UNFILED__',
+                label: 'Unfiled Chats',
+                displayLabel: '📄 Unfiled Chats (' + directCounts.__UNFILED__ + ')',
+                depth: 0,
+                count: directCounts.__UNFILED__
+              });
+            }
+
+            callback({ folders: flatFolders, folderDescendants: folderDescendants, chats: chats });
           };
         } catch (err) {
-          callback({ folders: [], chats: [] });
+          callback({ folders: [], folderDescendants: {}, chats: [] });
         }
       };
+    }
+
+    function extractActionableHighlightSpan(text, clusterRx) {
+      var str = String(text || '');
+      /* Try to capture the full actionable clause around a correction directive */
+      var clauseRx = /(?:(?:don't|do not|never|avoid|stop|cut|remove|replace|change|fix|too much|too clinical|too polished|less|instead of|rather than|overcorrect|stay in|keep it|make sure|try again)[^.!?\n]{4,110})/i;
+      var cm = str.match(clauseRx);
+      if (cm && cm[0]) return { start: cm.index, end: cm.index + cm[0].length, snippet: cm[0].trim() };
+      if (clusterRx) {
+        var rm = str.match(clusterRx);
+        if (rm && rm[0]) {
+          var s = Math.max(0, rm.index - 24);
+          var e = Math.min(str.length, rm.index + rm[0].length + 48);
+          return { start: s, end: e, snippet: str.slice(s, e).trim() };
+        }
+      }
+      return null;
+    }
+
+    function buildHighlightedSampleNodes(doc, text, span) {
+      if (!span || span.start < 0 || span.end <= span.start || span.end > text.length) {
+        return ['"' + text + '"'];
+      }
+      return [
+        '"' + text.slice(0, span.start),
+        el(doc, 'mark', { class: 'tm-lab-mark', text: text.slice(span.start, span.end) }),
+        text.slice(span.end) + '"'
+      ];
+    }
+
+    function jumpToMinedChat(chatId, openNewTab) {
+      if (!chatId) return;
+      var bare = String(chatId).replace(/^CHAT_/, '');
+      var targetUrl = window.location.origin + window.location.pathname + '#chat=' + encodeURIComponent(bare);
+      if (openNewTab) {
+        window.open(targetUrl, '_blank');
+        return;
+      }
+      window.location.hash = '#chat=' + encodeURIComponent(bare);
+      if (labState.viewMode === 'popup' && !(labPopoutWin && !labPopoutWin.closed)) {
+        closeLab();
+      }
+      if (window.TMCore) window.TMCore.showToast('↗ Jumped to chat #' + bare.slice(0, 8), 2000);
+    }
+
+    function buildMinedAuditPromptText() {
+      var chosen = labState.minerClusters.filter(function (c) { return !!labState.minerChecked[c.id]; });
+      if (!chosen.length) chosen = labState.minerClusters.slice();
+      if (!chosen.length) return '';
+
+      var lines = [
+        'You are an expert fiction-writing prompt diagnostician.',
+        'Below are recurring correction & rewrite complaints mined directly from my past TypingMind story chats (grouped by theme with frequency counts and exact prompt excerpts).',
+        '',
+        'Your task:',
+        '1. **Executive Summary:** Summarize the top 5 recurring AI failure patterns across these mined chats in plain, sharp bullets.',
+        '2. **Root Cause Diagnosis:** Explain *why* AI models keep triggering these specific complaints.',
+        '3. **Actionable Guidelines Upgrades:** Draft 5–8 ultra-concise, non-redundant rules I can add to (or sharpen inside) my Agent System Instructions so I stop having to manually fix these issues.',
+        '',
+        '---',
+        '### MINED CORRECTION CLUSTERS (' + chosen.length + ' themes):',
+        ''
+      ];
+
+      chosen.forEach(function (cl, idx) {
+        lines.push((idx + 1) + '. **' + cl.label + '** (' + cl.chatCount + ' chats • ' + cl.totalHits + ' prompts)');
+        cl.samples.slice(0, 6).forEach(function (s) {
+          var core = s.actionSpan ? s.actionSpan.snippet : s.text;
+          lines.push('   - *[' + s.chatTitle + ']* "' + core + '"');
+        });
+        lines.push('');
+      });
+
+      return lines.join('\n').trim();
     }
 
     function runThreadMinerScan() {
@@ -392,6 +551,7 @@
 
       loadFoldersAndChatsFromIDB(function (data) {
         labState.minerFolders = data.folders;
+        var descMap = data.folderDescendants || {};
         var activeChatKey = window.TMCore ? window.TMCore.getChatKey() : '';
         var activeBareId = activeChatKey.replace(/^chat=/i, '');
 
@@ -400,6 +560,10 @@
           if (labState.minerSelectedFolder === '__CURRENT__') {
             return activeBareId && String(c.id).indexOf(activeBareId) !== -1;
           }
+          if (labState.minerSelectedFolder === '__UNFILED__') return c.folderId === '__UNFILED__';
+          /* Selecting a parent folder automatically includes ALL nested subfolders! */
+          var allowedSet = descMap[labState.minerSelectedFolder];
+          if (allowedSet) return !!allowedSet[c.folderId];
           return c.folderId === labState.minerSelectedFolder;
         });
 
@@ -414,7 +578,6 @@
             totalHits: 0
           };
         });
-        /* Catch-all cluster for recurring custom feedback prompts not matching the 8 core themes */
         var uncategorized = {
           id: 'cluster-other',
           category: 'Other Recurring Fixes',
@@ -429,12 +592,11 @@
         function inspectUserPromptText(text, chatTitle, chatId, isFirstTurn) {
           var clean = (text || '').replace(/\s+/g, ' ').trim();
           if (!clean || clean.length < 12) return;
-          /* Skip very long initial story setup prompts (> 900 chars) on Turn #1 unless clearly a patch/critique */
           if (isFirstTurn && clean.length > 900) return;
-          /* Only inspect prompts that contain correction/critique signals */
           if (!REWRITE_PROMPT_SIGNAL_RX.test(clean)) return;
           scannedPrompts++;
 
+          var clipped = clean.slice(0, 280);
           var matchedAny = false;
           CLUSTER_DEFS.forEach(function (def) {
             if (def.rx.test(clean)) {
@@ -442,8 +604,13 @@
               var cl = clusterMap[def.id];
               cl.totalHits++;
               cl.chatSet[chatId] = true;
-              if (cl.samples.length < 10) {
-                cl.samples.push({ chatTitle: chatTitle, text: clean.slice(0, 260) });
+              if (cl.samples.length < 12) {
+                cl.samples.push({
+                  chatId: chatId,
+                  chatTitle: chatTitle,
+                  text: clipped,
+                  actionSpan: extractActionableHighlightSpan(clipped, def.rx)
+                });
               }
             }
           });
@@ -452,7 +619,12 @@
             uncategorized.totalHits++;
             uncategorized.chatSet[chatId] = true;
             if (uncategorized.samples.length < 12) {
-              uncategorized.samples.push({ chatTitle: chatTitle, text: clean.slice(0, 260) });
+              uncategorized.samples.push({
+                chatId: chatId,
+                chatTitle: chatTitle,
+                text: clipped,
+                actionSpan: extractActionableHighlightSpan(clipped, null)
+              });
             }
           }
         }
@@ -461,7 +633,6 @@
           (ch.messages || []).forEach(function (m, idx) {
             if (!m || m.role !== 'user') return;
             inspectUserPromptText(extractPlainText(m.content), ch.title, ch.id, idx === 0);
-            /* Also scan inactive `threads[]` prompts on follow-up turns! */
             if (Array.isArray(m.threads)) {
               m.threads.forEach(function (th) {
                 if (th && th.userMessageContent) {
@@ -969,7 +1140,37 @@
         body.appendChild(edGrid);
 
         /* 2. Custom & Mined Tier 2 Habits (Preserves "wetness" & all user items!) */
-        body.appendChild(el(document, 'strong', { style: { fontSize: '12px', color: '#fcd34d', marginTop: '6px' }, text: 'Custom, Promoted & Mined Tier 2 Habits' }));
+        var oldJunkCount = (state.watchlist || []).filter(function (w) {
+          if (!w) return false;
+          var isAutoId = /^wl-(?:sys|term|doc)-/.test(w.id || '');
+          var isAutoNote = /^\[(?:System Instruction|Prohibited Constructions|Mandatory)/i.test((w.note || '').trim());
+          return isAutoId || isAutoNote;
+        }).length;
+
+        body.appendChild(el(document, 'div', { class: 'tm-lab-row', style: { marginTop: '6px' } }, [
+          el(document, 'strong', { style: { fontSize: '12px', color: '#fcd34d' }, text: 'Custom, Promoted & Mined Tier 2 Habits' }),
+          oldJunkCount > 0 ? el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm danger',
+            title: 'Removes old broken auto-extracted System Instruction watch items while keeping all your manual rules (like "wetness") untouched',
+            text: '🧹 Clean ' + oldJunkCount + ' Old Auto-Extracted Junk',
+            onclick: function () {
+              if (!window.confirm('Clean ' + oldJunkCount + ' leftover auto-extracted watch items (like "pulsed", "Ngh-", "Oh God—")? Your manual rules like "wetness" stay 100% untouched.')) return;
+              state.watchlist = (state.watchlist || []).filter(function (w) {
+                if (!w) return false;
+                var isAutoId = /^wl-(?:sys|term|doc)-/.test(w.id || '');
+                var isAutoNote = /^\[(?:System Instruction|Prohibited Constructions|Mandatory)/i.test((w.note || '').trim());
+                return !(isAutoId || isAutoNote);
+              });
+              engine.invalidateScanCache();
+              engine.saveAllState();
+              engine.renderAllTargets(true);
+              engine.updateToolbarBadge();
+              if (window.TMCore) window.TMCore.showToast('🧹 Cleaned ' + oldJunkCount + ' old auto-extracted items!', 2400);
+              renderLabModal();
+            }
+          }) : null
+        ]));
 
         /* Compact Add Custom Tier 2 Phrase Form */
         var phraseInp = el(document, 'input', { class: 'tm-lab-input', placeholder: 'Banned phrase or word (e.g. wetness)...' });
@@ -1182,22 +1383,31 @@
     }
 
     function renderMinerTab(body, foot) {
+      if (!labState.minerFolders.length && !labState.minerLoading) {
+        loadFoldersAndChatsFromIDB(function (data) {
+          if (data && data.folders && data.folders.length) {
+            labState.minerFolders = data.folders;
+            if (labState.isOpen && labState.activeTab === 'miner') renderLabModal();
+          }
+        });
+      }
+
       var topCard = el(document, 'div', { class: 'tm-lab-card t2' });
       topCard.appendChild(el(document, 'strong', { style: { fontSize: '12.5px' }, text: '⛏️ Thread Miner — Scrape Past Prompts Into Tier 2 Clusters' }));
       topCard.appendChild(el(document, 'div', {
         class: 'tm-lab-muted',
-        text: 'Reads your older correction & rewrite prompts (including pre-patch threads) across TypingMind, groups recurring complaints by craft theme, and lets you promote the chronic ones into 🟠 Tier 2.'
+        text: 'Filter by folder (preserving your nested TypingMind hierarchy — selecting a parent folder includes all subfolders!), highlight actionable complaints, jump directly to any example chat, or send all mined findings to AI for an executive summary.'
       }));
 
       var scopeSel = el(document, 'select', {
         class: 'tm-lab-select',
-        style: { maxWidth: '300px' },
+        style: { maxWidth: '360px' },
         onchange: function () { labState.minerSelectedFolder = scopeSel.value; }
       });
-      scopeSel.appendChild(el(document, 'option', { value: '__ALL__', text: 'All Chats in TypingMind' }));
-      scopeSel.appendChild(el(document, 'option', { value: '__CURRENT__', text: 'Current Open Chat Only' }));
+      scopeSel.appendChild(el(document, 'option', { value: '__ALL__', text: '🌐 All Chats in TypingMind' }));
+      scopeSel.appendChild(el(document, 'option', { value: '__CURRENT__', text: '💬 Current Open Chat Only' }));
       (labState.minerFolders || []).forEach(function (f) {
-        scopeSel.appendChild(el(document, 'option', { value: f.id, text: '📁 ' + f.label + ' (' + f.count + ' chats)' }));
+        scopeSel.appendChild(el(document, 'option', { value: f.id, text: f.displayLabel || ('📁 ' + f.label + ' (' + f.count + ')') }));
       });
       scopeSel.value = labState.minerSelectedFolder;
 
@@ -1242,11 +1452,28 @@
           ]);
 
           if (isExp) {
-            var sampBox = el(document, 'div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', paddingTop: '4px', borderTop: '1px solid rgba(255,255,255,0.08)' } });
+            var sampBox = el(document, 'div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.08)' } });
             cl.samples.forEach(function (s) {
-              sampBox.appendChild(el(document, 'div', { class: 'tm-lab-muted' }, [
-                el(document, 'strong', { style: { color: '#e4e4e7' }, text: '[' + s.chatTitle + '] ' }),
-                '"' + s.text + '"'
+              var jumpBtn = el(document, 'button', {
+                type: 'button',
+                class: 'tm-lab-btn sm primary',
+                style: { flexShrink: '0' },
+                title: 'Jump directly to this chat (Shift+Click to open in a new tab)',
+                text: '↗ Open Chat',
+                onclick: function (ev) {
+                  ev.stopPropagation();
+                  jumpToMinedChat(s.chatId, ev.shiftKey || ev.ctrlKey || ev.metaKey);
+                }
+              });
+
+              var textNodes = [el(document, 'strong', { style: { color: '#e4e4e7' }, text: '[' + s.chatTitle + '] ' })]
+                .concat(buildHighlightedSampleNodes(document, s.text, s.actionSpan));
+
+              sampBox.appendChild(el(document, 'div', {
+                style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', background: 'rgba(255,255,255,0.025)', padding: '5px 7px', borderRadius: '6px' }
+              }, [
+                el(document, 'div', { class: 'tm-lab-muted', style: { flex: '1', minWidth: '0' } }, textNodes),
+                jumpBtn
               ]));
             });
             card.appendChild(sampBox);
@@ -1254,13 +1481,47 @@
           body.appendChild(card);
         });
 
-        foot.appendChild(el(document, 'span', { class: 'tm-lab-muted', text: 'Selected clusters feed both Tier 2 detection and AI Distillation.' }));
-        foot.appendChild(el(document, 'button', {
+        var copyMinedBtn = el(document, 'button', {
           type: 'button',
-          class: 'tm-lab-btn primary',
-          text: '➕ Import Selected Clusters into 🟠 Tier 2',
-          onclick: importSelectedClustersToTier2
-        }));
+          class: 'tm-lab-btn',
+          text: '📋 Copy Mined Audit',
+          onclick: function () {
+            var txt = buildMinedAuditPromptText();
+            if (!txt) return;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(txt).then(function () {
+                copyMinedBtn.textContent = '✅ Copied!';
+                setTimeout(function () { copyMinedBtn.textContent = '📋 Copy Mined Audit'; }, 1800);
+              }).catch(function () {});
+            }
+          }
+        });
+
+        var aiAuditMinedBtn = el(document, 'button', {
+          type: 'button',
+          class: 'tm-lab-btn violet',
+          title: 'Loads all checked mined complaints into TypingMind composer so an AI model summarizes recurring failures and suggests Guidelines updates',
+          text: '🤖 Audit Mined Items with AI',
+          onclick: function () {
+            var txt = buildMinedAuditPromptText();
+            if (!txt) { alert('Run a scan first.'); return; }
+            engine.insertIntoPrompt(txt);
+            closeLab();
+            if (window.TMCore) window.TMCore.showToast('🤖 Loaded Mined Complaints Audit prompt into composer!', 2800);
+          }
+        });
+
+        foot.appendChild(el(document, 'span', { class: 'tm-lab-muted', text: 'Amber highlights show detected actionable complaints. Shift+Click Open Chat for a new tab.' }));
+        foot.appendChild(el(document, 'div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
+          copyMinedBtn,
+          aiAuditMinedBtn,
+          el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn primary',
+            text: '➕ Import to 🟠 Tier 2',
+            onclick: importSelectedClustersToTier2
+          })
+        ]));
       }
     }
 
@@ -1472,6 +1733,7 @@
       }
       if (!labState.isOpen) return;
       ensureLabStyle();
+      if (typeof engine.syncSidebarWidthVar === 'function') engine.syncSidebarWidthVar();
       var modal = document.getElementById(MODAL_ID);
       if (!modal) {
         modal = document.createElement('div');
@@ -1480,11 +1742,39 @@
         modal.onclick = function (e) { if (e.target === modal && labState.viewMode === 'popup') closeLab(); };
         document.body.appendChild(modal);
       }
-      modal.classList.toggle('sidebar-dock', labState.viewMode === 'sidebar');
+      var isDockedSidebar = labState.viewMode === 'sidebar';
+      modal.classList.toggle('sidebar-dock', isDockedSidebar);
 
       var prevBody = modal.querySelector('.tm-lab-body');
       var savedScroll = prevBody ? prevBody.scrollTop : 0;
       modal.innerHTML = '';
+
+      if (isDockedSidebar) {
+        var grip = document.createElement('div');
+        grip.className = 'tm-lab-resize-grip';
+        grip.title = 'Drag to resize Training Lab Sidebar (shared with Offence Catcher)';
+        grip.addEventListener('mousedown', function (ev) {
+          ev.preventDefault();
+          grip.classList.add('dragging');
+          var onMove = function (mv) {
+            var nextW = window.innerWidth - mv.clientX;
+            if (typeof engine.clampSidebarWidth === 'function') nextW = engine.clampSidebarWidth(nextW);
+            else nextW = Math.min(Math.max(nextW, 300), Math.floor(window.innerWidth * 0.65));
+            state.sidebarWidth = nextW;
+            document.documentElement.style.setProperty('--tm-sl-sidebar-w', nextW + 'px');
+          };
+          var onUp = function () {
+            grip.classList.remove('dragging');
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            engine.saveJSON(KEYS.sidebarWidth, state.sidebarWidth);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+        modal.appendChild(grip);
+      }
+
       modal.appendChild(buildLabShellIntoDoc(document, false));
       var nextBody = modal.querySelector('.tm-lab-body');
       if (nextBody && savedScroll > 0) nextBody.scrollTop = savedScroll;

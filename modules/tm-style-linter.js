@@ -110,75 +110,95 @@
 
   var BUILTIN_RULES = [
     {
-      id: 'rule-ed-negation',
-      name: 'Negation & Scaffolding',
-      category: 'Negation & Scaffolding',
-      craftTag: 'Editorial Principle',
-      conceptGroup: 'negation_cadence',
+      id: 'rule-ed-intensity',
+      name: 'Restricted Intensity Modifiers',
+      category: 'Clinical / Vague Language',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /(?:\bNot\s+[a-z]+[^.!?]{0,36}[.!?]\s+Not\s+[a-z]+[^.!?]{0,36}[.!?]\s+But\b|\bnot\s+(?:a|an|the|just|merely|quite)\s+[a-z\s]{2,26},\s+but\s+(?:a|an|the|rather)\b|\b(?:beyond measure|in every conceivable way|more than words could express|different and unexpected and beyond anything)\b)/gi,
-      guidance: 'State what IS directly instead of "Not X, but Y" scaffolding, negation triplets, or stacked qualifier padding.'
+      regex: /\b(?:obscene|obscenely|impossibly|absolutely|utterly|unimaginably)\b/gi,
+      guidance: 'Replace generic intensity crutches ("obscene," "impossibly," "absolutely," "utterly") with concrete physical escalation.'
     },
     {
-      id: 'rule-ed-meta',
-      name: 'Meta & Distancing Tells',
-      category: 'Meta & Distancing Tells',
-      craftTag: 'Editorial Principle',
+      id: 'rule-ed-metaphor',
+      name: 'Prohibited Metaphor Crutches',
+      category: 'Clinical / Vague Language',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /(?:\b(?:somehow|for some reason|couldn't help but|unmistakably|undeniably|needless to say|clear intentionality|obvious amusement)\b|\b(?:he|she|they)\s+found\s+(?:himself|herself|themselves)\b|\bIt was clear (?:that )?(?:she|he|they|you) (?:was|were)\b|\b(?:he|she|they)\s+(?:could\s+)?(?:feel|felt|notice|noticed|realize|realized|sense|sensed)\s+(?:that|how)\b)/gi,
-      guidance: 'Maintain unbroken character perspective—cut narrator editorializing, distancing tells ("somehow," "found himself"), and filter verbs.'
+      regex: /\b(?:(?:pulsing|rolling|crashing|endless)\s+waves|waves\s+of\s+(?:pleasure|heat|arousal|growth|sensation|change|euphoria)|symphony\s+of|tapestry\s+of|chorus\s+of\s+sensations?)\b/gi,
+      guidance: 'Cut AI default metaphors ("waves of pleasure," "pulsing waves," "symphony/tapestry/chorus of") unless thematically justified.'
     },
     {
       id: 'rule-ed-clinical',
-      name: 'Clinical / Vague Language',
+      name: 'Clinical / Empty Abstractions',
       category: 'Clinical / Vague Language',
-      craftTag: 'Editorial Principle',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /\b(?:anatomical structures?|glands?\s+activat(?:e|ed|ing)|physiological manifestations?|biological restructuring|aroused beyond measure|her\s+feminine\s+(?:core|folds|center)|his\s+manhood|ministrations)\b/gi,
-      guidance: 'Replace clinical or euphemistic abstractions with concrete, explicit sensory and anatomical language.'
+      regex: /\b(?:anatomical structures?|internal structures?|glands?\s+activat(?:e|ed|ing)|physiological manifestations?|biological restructuring|different configuration|feminine configuration|developed real shape|indescribable sensation|beyond (?:words|description|understanding|measure)|pulsed with transformation|her\s+feminine\s+(?:core|folds|center)|his\s+manhood|ministrations)\b/gi,
+      guidance: 'Replace clinical/vague abstractions ("internal structures," "configuration," "pulsed with transformation") with direct explicit sensory language.'
+    },
+    {
+      id: 'rule-ed-negation',
+      name: 'Negation, Scaffolding & State Lists',
+      category: 'Negation & Scaffolding',
+      craftTag: 'Mechanical Tripwire',
+      conceptGroup: 'negation_cadence',
+      origin: 'builtin',
+      tier: 2,
+      regex: /(?:\bNot\s+[a-z]+[^.!?]{0,36}[.!?]\s+Not\s+[a-z]+[^.!?]{0,36}[.!?]\s+But\b|\bnot\s+(?:a|an|the|just|merely|quite)\s+[a-z\s]{2,26},\s+but\s+(?:a|an|the|rather)\b|\b(?:it\s+wasn't|not)\s+[a-z]+\s*(?:—|-|,)\s*it\s+was\b|\bstill\s+[a-z]+,\s+still\s+[a-z]+\b|\bremained\s+[a-z]+,\s+remained\s+[a-z]+\b|\b(?:rather than|instead of)\s+(?:fear|horror|panic|pain|resisting|fighting)\b)/gi,
+      guidance: 'State what IS directly—avoid "Not X, but Y" scaffolding, "still X, still Y" state-listing, and "rather than [emotion A]" author framing.'
+    },
+    {
+      id: 'rule-ed-meta',
+      name: 'Meta, Writerly & Distancing Tells',
+      category: 'Meta & Distancing Tells',
+      craftTag: 'Mechanical Tripwire',
+      origin: 'builtin',
+      tier: 2,
+      regex: /(?:\b(?:somehow|for some reason|oddly enough|strangely|couldn't help but|impossible to ignore|unmistakably|undeniably|needless to say|born knowing|comes naturally to)\b|\bthe kind of\s+[a-z\s]{2,24}\s+that\s+(?:came|comes|only)\b|\b(?:he|she|they)\s+found\s+(?:himself|herself|themselves)\b|\b(?:he|she|they)\s+couldn't explain why\b|\b(?:or\s+whoever\s+(?:he|she|they)\s+(?:was|were)|what remained of (?:himself|herself)|when had (?:that|those|it)\s+(?:formed|grown|happened))\b|^(?:Now I'll create|Here is (?:the|an) (?:expanded|revised|updated)|I'll (?:read|create|write|expand)\b)[^\n]{0,120})/gim,
+      guidance: 'Keep unbroken character perspective & constraint invisibility—cut AI preambles, writerly phrasing ("the kind of X that"), distancing tells ("somehow," "found himself"), and identity commentary.'
     },
     {
       id: 'rule-ed-playbyplay',
-      name: 'Play-by-Play Tracking',
+      name: 'Play-by-Play Countdowns',
       category: 'Play-by-Play Tracking',
-      craftTag: 'Editorial Principle',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /(?:\b\d+\s*(?:→|->|to)\s*\d+\s*(?:→|->|to)\s*\d+\b|\b(?:inch by inch|millimeter by millimeter|centimeter by centimeter|stage (?:one|two|three|1|2|3))\b|\bfrom\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+)/gi,
-      guidance: 'Avoid play-by-play numerical countdowns or incremental stage lists; let physical shifts unfold organically in scene time.'
+      regex: /(?:\b[A-F]-cup,\s*[A-F]-cup\b|\b\d+\s*(?:→|->|to)\s*\d+\s*(?:→|->|to)\s*\d+\b|\b(?:inch by inch|millimeter by millimeter|centimeter by centimeter|stage (?:one|two|three|1|2|3))\b|\bfrom\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+["”]?\s+to\s+\d+['’]\d+)/gi,
+      guidance: 'Avoid play-by-play numerical/cup-size countdowns ("A-cup, B-cup", "inch by inch"); let changes flow organically in scene time.'
     },
     {
-      id: 'rule-ed-obvious',
-      name: 'Declarative Obviousness',
+      id: 'rule-ed-shortpara',
+      name: '1–3 Word Dramatic Standalone Lines',
       category: 'Declarative Obviousness',
-      craftTag: 'Editorial Principle',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /(?:\[(?:AWKWARD SILENCE|SCENE TRANSITION|PAUSE|TIME JUMP|SHARP INHALE|BREATHLESS EXHALE|BEAT)[^\]]*\]|\b(?:it|the body|his body|her body)\s+(?:was\s+)?transform(?:s|ing|ed)\b|\b(?:hips|legs|lips|mouth|hands|body|muscles?)\s+(?:were\s+)?learn(?:ed|ing)\s+(?:how\s+)?to\b)/gi,
-      guidance: 'Cut declarative transitions ("it transforms"), body-part "learning," and bracketed stage directions—show the shift through action and sensation.'
+      regex: /(?:^|\n\n)(?![#>*\-"“'\[])([A-Z][a-z']+(?:\s+[A-Za-z']+){0,2}[.!?])(?=\n\n)/g,
+      guidance: 'Avoid 1–3 word standalone paragraphs used for false dramatic emphasis (e.g., "One more thrust.", "A wet pop.")—integrate them into full paragraphs.'
+    },
+    {
+      id: 'rule-ed-pronoun',
+      name: 'Pronoun Cascades & Banned Defaults',
+      category: 'Meta & Distancing Tells',
+      craftTag: 'Mechanical Tripwire',
+      origin: 'builtin',
+      tier: 2,
+      regex: /(?:\b(?:Her|His|He|She|I'm|You're)—(?:his|her|she|he|you're|we're)\??—|\bMarcus\b)/g,
+      guidance: 'Mark pronoun shifts cleanly at thresholds (no "Her—his?—" or "I\'m—you\'re—we\'re—" cascades), and never use the banned default name "Marcus".'
     },
     {
       id: 'rule-ed-xray',
-      name: 'Observer / X-Ray POV',
+      name: 'Observer / X-Ray POV & Continuity',
       category: 'Observer / X-Ray POV',
-      craftTag: 'Editorial Principle',
+      craftTag: 'Mechanical Tripwire',
       origin: 'builtin',
       tier: 2,
-      regex: /\b(?:internal\s+(?:organs?|anatomy|structures?)\s+(?:shift|shifted|rearrang|form)|bones?\s+(?:rearrang|reshap|reconfigur|dissolv)(?:ed|ing)\s+(?:beneath|inside|within)|pelvis\s+(?:flared|widened|reshaped)\s+internally|vocal\s+cords?\s+(?:thinned|shortened|tightened))\b/gi,
-      guidance: 'Eliminate X-ray narration of invisible internal anatomy; render only what the POV character can directly see, hear, or physically feel.'
-    },
-    {
-      id: 'rule-ed-continuity',
-      name: 'Physical Continuity',
-      category: 'Physical Continuity',
-      craftTag: 'Editorial Principle',
-      origin: 'builtin',
-      tier: 2,
-      regex: /\b(?:arousal\s+(?:activat(?:ed|ing)|switched\s+on|kicked\s+in|triggered\s+instantly)|(?:clothes?|shirt|pants|jeans|dress|fabric)\s+(?:magically|seamlessly|instantly)\s+(?:shift|shifted|morph|morphed|reshap|reshaped|transform))\b/gi,
-      guidance: 'Maintain physical continuity—no magical unexplained clothing shifts or discrete on/off arousal activation.'
+      regex: /\b(?:fallopian tubes?|ovaries\s+settling|internal\s+(?:organs?|anatomy)\s+(?:shift|shifted|rearrang|form)|bones?\s+(?:rearrang|reshap|reconfigur|dissolv)(?:ed|ing)\s+(?:beneath|inside|within)|pelvis\s+(?:flared|widened|reshaped)\s+internally|vocal\s+cords?\s+(?:thinned|shortened|tightened)|arousal\s+(?:activat(?:ed|ing)|switched\s+on)|(?:clothes?|shirt|pants|jeans|dress|fabric)\s+(?:magically|seamlessly|instantly)\s+(?:shift|shifted|morph|morphed))\b/gi,
+      guidance: 'Eliminate X-ray narration of invisible internal organs ("fallopian tubes", "ovaries settling") and discrete arousal activation—render directly felt cues.'
     }
   ];
 
@@ -1198,6 +1218,22 @@
 
     var agentBadge = document.querySelector('[data-element-id="selected-character-name"], [data-element-id="agent-name"]');
     var visibleAgentName = agentBadge ? (agentBadge.innerText || '').trim() : '';
+    if (!visibleAgentName) {
+      /* TypingMind displays the active Agent card banner at the top of chat-space-middle-part */
+      var midTop = document.querySelector('[data-element-id="chat-space-middle-part"]');
+      if (midTop) {
+        var topImgs = midTop.querySelectorAll('img');
+        for (var ti = 0; ti < Math.min(topImgs.length, 3); ti++) {
+          var card = topImgs[ti].parentElement && topImgs[ti].parentElement.parentElement;
+          if (!card || card.closest('[data-element-id="response-block"]')) continue;
+          var firstLine = ((card.innerText || '').split(/\r?\n/)[0] || '').trim();
+          if (firstLine && firstLine.length >= 3 && firstLine.length <= 80) {
+            visibleAgentName = firstLine;
+            break;
+          }
+        }
+      }
+    }
 
     var agentsById = {};
     var agentsByName = {};
@@ -1493,20 +1529,146 @@
 
   function getEffectiveSystemAndGuidelines(callback) {
     loadLargeDocsFromIDB(function () {
-      if (state.savedSystemText || state.savedGuidelinesText) {
-        callback(state.savedSystemText, state.savedGuidelinesText);
-        return;
-      }
+      /* ALWAYS inspect the active Agent in TypingMind FIRST so live System Instructions & attached Knowledge Documents take priority over old manual uploads! */
       inspectTypingMindStore(function (info) {
-        if (info.agentName) state.detectedAgentLabel = info.agentName;
-        if (info.knowledgeDocName) state.detectedGuidelineDocName = info.knowledgeDocName;
-        if (info.systemInstruction && !state.savedSystemText) state.savedSystemText = info.systemInstruction;
-        if (info.knowledgeText && !state.savedGuidelinesText) {
-          state.savedGuidelinesText = info.knowledgeText;
+        if (info && info.agentName) state.detectedAgentLabel = info.agentName;
+        var effSys = (info && info.systemInstruction) ? info.systemInstruction : (state.savedSystemText || '');
+        var effGuide = (info && info.knowledgeText) ? info.knowledgeText : (state.savedGuidelinesText || '');
+        if (info && info.knowledgeText && info.knowledgeDocName) {
+          state.detectedGuidelineDocName = info.knowledgeDocName + ' (Agent Knowledge)';
         }
-        callback(state.savedSystemText, state.savedGuidelinesText);
+        if (effSys) state.savedSystemText = effSys;
+        callback(effSys, effGuide);
       }, false);
     });
+  }
+
+  /* --- Layer 2: 1-Click Deep AI Critic Prompt Generator (Catches True Vibes-Based & Contextual Violations!) --- */
+  function openDeepAICriticModal() {
+    var existing = document.getElementById('tm-deep-critic-modal');
+    if (existing) existing.remove();
+
+    var blocks = getAiMessageContainers();
+    if (!blocks.length) {
+      if (window.TMCore) window.TMCore.showToast('No AI story reply found in this chat to audit yet.', 2600);
+      return;
+    }
+
+    var targetBlk = blocks[blocks.length - 1];
+    var rawStory = (window.TMCore && typeof window.TMCore.getCleanText === 'function')
+      ? window.TMCore.getCleanText(targetBlk)
+      : (targetBlk.innerText || '');
+    var paras = rawStory.split(/\n{2,}/).map(function (p) { return p.trim(); }).filter(Boolean);
+    var numberedStory = paras.map(function (p, i) { return '[P' + (i + 1) + '] ' + p; }).join('\n\n');
+
+    var bg = document.createElement('div');
+    bg.id = 'tm-deep-critic-modal';
+    bg.style.cssText = 'position:fixed;inset:0;z-index:10055;background:rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#f4f4f5;';
+    if (window.TMCore) window.TMCore.markUI(bg);
+    bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
+
+    var box = document.createElement('div');
+    box.style.cssText = 'width:min(860px,96vw);max-height:86vh;background:#141418;border:1px solid rgba(56,189,248,0.5);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 22px 54px rgba(0,0,0,0.82);';
+
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:12px 16px;background:#101014;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    head.innerHTML = '<div><strong style="font-size:14px;">🧠 Deep AI Critic — Contextual &amp; "Vibes-Based" Audit</strong><div style="font-size:11px;color:#a1a1aa;">Checks your actual System Instructions, attached Guidelines, and Tier 2/3 habits against the latest reply (paragraph by paragraph).</div></div>';
+
+    var closeB = document.createElement('button');
+    closeB.type = 'button';
+    closeB.style.cssText = 'padding:5px 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:#27272a;color:#e4e4e7;font-size:11.5px;cursor:pointer;';
+    closeB.textContent = '✕ Close';
+    closeB.onclick = function () { bg.remove(); };
+    head.appendChild(closeB);
+
+    var ta = document.createElement('textarea');
+    ta.style.cssText = 'flex:1 1 auto;min-height:420px;width:100%;padding:12px 14px;background:#0a0a0d;color:#e4e4e7;border:none;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.5;resize:none;box-sizing:border-box;outline:none;';
+    ta.value = 'Building Deep AI Critic prompt from your Agent System Instructions & Guidelines...';
+
+    var foot = document.createElement('div');
+    foot.style.cssText = 'padding:10px 16px;background:#101014;border-top:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
+    var statusNote = document.createElement('span');
+    statusNote.style.cssText = 'font-size:11px;color:#a1a1aa;';
+    statusNote.textContent = 'Tip: Paste into a fresh critic chat (or click Send to Composer) to get surgical [P#] fixes without polluting your story thread.';
+
+    var btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:8px;';
+
+    var copyB = document.createElement('button');
+    copyB.type = 'button';
+    copyB.style.cssText = 'padding:6px 12px;border-radius:7px;border:1px solid rgba(56,189,248,0.55);background:rgba(56,189,248,0.22);color:#bae6fd;font-size:12px;font-weight:600;cursor:pointer;';
+    copyB.textContent = '📋 Copy Critic Prompt';
+    copyB.onclick = function () {
+      var val = ta.value.trim();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(function () {
+          copyB.textContent = '✅ Copied!';
+          setTimeout(function () { copyB.textContent = '📋 Copy Critic Prompt'; }, 1800);
+        }).catch(function () { ta.select(); document.execCommand('copy'); });
+      } else { ta.select(); document.execCommand('copy'); }
+    };
+
+    var sendB = document.createElement('button');
+    sendB.type = 'button';
+    sendB.style.cssText = 'padding:6px 12px;border-radius:7px;border:1px solid rgba(167,139,250,0.6);background:rgba(139,92,246,0.25);color:#ede9fe;font-size:12px;font-weight:600;cursor:pointer;';
+    sendB.textContent = '🤖 Insert into Composer';
+    sendB.onclick = function () {
+      insertIntoPrompt(ta.value.trim());
+      bg.remove();
+      if (window.TMCore) window.TMCore.showToast('🧠 Loaded Deep AI Critic prompt into composer!', 2600);
+    };
+
+    btnRow.appendChild(copyB);
+    btnRow.appendChild(sendB);
+    foot.appendChild(statusNote);
+    foot.appendChild(btnRow);
+
+    box.appendChild(head);
+    box.appendChild(ta);
+    box.appendChild(foot);
+    bg.appendChild(box);
+    document.body.appendChild(bg);
+
+    inspectTypingMindStore(function () {
+      getEffectiveSystemAndGuidelines(function (sysT, guideT) {
+        var t2Custom = (state.watchlist || []).filter(function (w) { return w && getWatchlistTier(w) === 2 && !/^wl-(?:sys|term|doc)-/.test(w.id || ''); }).slice(0, 12);
+        var t3Flags = (state.watchlist || []).filter(function (w) { return w && getWatchlistTier(w) === 3; }).slice(0, 12);
+        var lines = [
+          'You are a strict, contextual fiction craft critic auditing an AI-generated story reply against my Agent\'s System Instructions, Writing Guidelines, and personal editorial principles.',
+          '',
+          '### Audit Rules (CRITICAL):',
+          '1. **Focus on REAL contextual & craft violations**, NOT pedantic false positives (e.g., ignore genuine in-the-moment "Oh God" reactions or properly used words in context).',
+          '2. Specifically check for: **Constraint Invisibility / meta-preambles**, **Unbroken Character Perspective / distancing tells**, **Clinical / vague abstractions** (e.g., "wetness", "internal structures", "configuration"), **Observer / X-Ray POV** (describing invisible internal organs), **Play-by-play countdowns**, **Tone Hierarchy mismatches**, **Dialogue that sounds too polished/literary**, **1–3 word dramatic paragraphs**, **Pronoun cascades**, **Prohibited metaphors ("waves") & intensity crutches ("obscene/impossibly/absolutely")**, and **Pacing (rushing vs. dwelling)**.',
+          '3. For EVERY genuine violation, output:',
+          '   - **[P#]** Paragraph number + **exact short quote**',
+          '   - **Rule Broken** (Tier 1 Guidelines / Tier 2 Habit / Tier 3 Flag)',
+          '   - **Why it breaks immersion** (1 crisp sentence)',
+          '   - **Surgical drop-in rewrite** for just that sentence/phrase',
+          '4. At the end, add a 3-bullet **"Guidelines Blindspot Summary"** noting which System Instruction rules the writer model systematically ignored.',
+          '',
+          '---',
+          '### AGENT SYSTEM INSTRUCTIONS (' + (state.detectedAgentLabel || 'Active Agent') + '):',
+          sysT ? (sysT.length > 9000 ? sysT.slice(0, 9000) + '\n[...truncated...]' : sysT) : '(None detected)',
+          ''
+        ];
+        if (guideT) {
+          lines.push('### ATTACHED WRITING GUIDELINES (' + (state.detectedGuidelineDocName || 'Guidelines') + '):');
+          lines.push(guideT.length > 14000 ? guideT.slice(0, 14000) + '\n[...truncated...]' : guideT);
+          lines.push('');
+        }
+        if (t2Custom.length || t3Flags.length) {
+          lines.push('### MY SPECIFIC TIER 2 & TIER 3 WATCH ITEMS:');
+          t2Custom.forEach(function (w) { lines.push('- [T2] Avoid "' + w.phrase + '"' + (w.note ? ' → ' + w.note : '')); });
+          t3Flags.forEach(function (w) { lines.push('- [T3] Flagged "' + w.phrase + '"' + (w.note ? ' → ' + w.note : '')); });
+          lines.push('');
+        }
+        lines.push('---');
+        lines.push('### STORY REPLY TO AUDIT (' + paras.length + ' paragraphs):');
+        lines.push(numberedStory);
+        ta.value = lines.join('\n');
+      });
+    }, true);
   }
 
   /* --- Surrounding Sentence Context Extractor --- */
@@ -3357,6 +3519,18 @@ function stripExistingPatchFromPromptText(text) {
       }));
     }
 
+    var deepCriticBtn = el(doc, 'button', {
+      type: 'button',
+      class: 'tm-sl-pop-btn audit',
+      style: { padding: '4px 8px', fontWeight: '700' },
+      title: 'Generate a contextual AI Deep Critic audit against your real System Instructions & 53 KB Guidelines (catches vibes-based & POV/dialogue/pacing slips)',
+      text: '🧠 Deep Critic',
+      onclick: function (e) {
+        e.stopPropagation();
+        openDeepAICriticModal();
+      }
+    });
+
     var labBtn = el(doc, 'button', {
       type: 'button',
       class: 'tm-sl-lab-btn',
@@ -3368,8 +3542,9 @@ function stripExistingPatchFromPromptText(text) {
       }
     });
 
-    var headLeft = el(doc, 'div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } }, [
+    var headLeft = el(doc, 'div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, [
       el(doc, 'span', { text: isWindow ? '🎯 Offence Catcher (Window)' : '🎯 Offence Catcher' }),
+      deepCriticBtn,
       labBtn
     ]);
 
@@ -3954,7 +4129,10 @@ function stripExistingPatchFromPromptText(text) {
     setWatchlistItemTier: setWatchlistItemTier,
     dismissOffenceInCurrentChat: dismissOffenceInCurrentChat,
     restoreDismissedInCurrentChat: restoreDismissedInCurrentChat,
+    openDeepAICritic: openDeepAICriticModal,
     openTrainingLab: openTrainingLabModal,
+    clampSidebarWidth: clampSidebarWidth,
+    syncSidebarWidthVar: syncSidebarWidthVar,
     state: state,
     el: el,
     sharedCSS: sharedCSS,
