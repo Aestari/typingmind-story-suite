@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.0.3';
+  var VERSION = '2.0.4';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var STYLE_ID = 'tm-core-hub-style';

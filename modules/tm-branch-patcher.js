@@ -224,6 +224,18 @@
       : (prev.textContent || '').trim();
   }
 
+  function extractOriginalQuoteFromPatchPrompt(promptText) {
+    var p = String(promptText || '');
+    if (!p) return '';
+    var hl = p.match(/Highlighted target:\s*["\u201c]([^"\u201d\n]+)["\u201d]/i);
+    if (hl && hl[1] && hl[1].trim().length >= 6) return stripTurnHeaderNoise(hl[1]);
+    var around = p.match(/Regarding the passage around\s*["\u201c]([^"\u201d\n]+)["\u201d]/i);
+    if (around && around[1] && around[1].trim().length >= 6) return stripTurnHeaderNoise(around[1]);
+    var bq = p.match(/>\s*["\u201c]([^"\u201d\n]+)["\u201d]/);
+    if (bq && bq[1] && bq[1].trim().length >= 6) return stripTurnHeaderNoise(bq[1]);
+    return '';
+  }
+
   function extractTargetOriginalQuotesFromPrompt(promptText) {
     var map = {};
     var rx = /Target\s*#(\d+)[^\n]*\n[\s\S]*?>\s*"([\s\S]*?)"/gi;
@@ -1288,6 +1300,15 @@
     function finishReset(ok, textMsg, forceClearIfUnmatched) {
       isMacroRunning = false;
       if (ok || forceClearIfUnmatched) removeLedgerRecordAndDom(rec, markedEl);
+      if (ok && rec && rec.originalQuote) {
+        /* Restore active origin & rebuild patch-answer action bars so 🩹 Patch Back to Origin reappears immediately */
+        setOriginBatch([{ turnIndex: originTurnIdx, originalQuote: rec.originalQuote }]);
+        document.querySelectorAll('.tm-bp-turn-bar').forEach(function (oldBar) { oldBar.remove(); });
+        setTimeout(function () {
+          invalidateBlocksCache();
+          injectActionBars();
+        }, 140);
+      }
       showToast(textMsg, 2800);
     }
 
@@ -1616,10 +1637,25 @@
     var parsedOptions = parseOptionSectionsFromRevision(fastText);
     var isPatchAns = isPatchAnswerBlock(respBlock);
     var hasMultiOptions = !!(parsedOptions && parsedOptions.length >= 2);
+    var hasActiveOrigin = !!(activeOriginMeta && activeOriginMeta.originalQuote);
 
-    if (!isLatestBlock && !hasMultiOptions && !isPatchAns) return;
+    /* Only show action bar on actual patch-related answers (never clutter normal story chapters!) */
+    if (!isPatchAns && !(isLatestBlock && hasActiveOrigin)) return;
 
     var originIdx = resolveOriginTurnForPatchBlock(respBlock);
+    var promptOrigQuote = extractOriginalQuoteFromPatchPrompt(getPrecedingPromptTextForBlock(respBlock));
+    var effectiveOrigQuote = (hasActiveOrigin && activeOriginMeta.originTurnIndex === originIdx)
+      ? activeOriginMeta.originalQuote
+      : (promptOrigQuote || (hasActiveOrigin ? activeOriginMeta.originalQuote : ''));
+
+    /* Check whether this revision is already applied in the patched ledger for this chat */
+    var chatKeyNow = getActiveChatKey();
+    var fastNorm = normalizeForMatch(fastText);
+    var alreadyApplied = patchedLedger.some(function (rec) {
+      if (!rec || rec.chatKey !== chatKeyNow || !rec.anchor) return false;
+      return fastNorm.indexOf(normalizeForMatch(rec.anchor).slice(0, 32)) !== -1;
+    });
+
     var bar = document.createElement('div');
     bar.setAttribute('data-tm-ui', '1');
     bar.className = 'tm-bp-turn-bar';
@@ -1634,12 +1670,8 @@
         optBtn.title = opt.text.slice(0, 140);
         optBtn.onclick = function (e) {
           e.stopPropagation();
-          if (!activeOriginMeta || !activeOriginMeta.originalQuote) {
-            var pTxt = getPrecedingPromptTextForBlock(respBlock);
-            var qm = pTxt.match(/>\s*"([^"\n]+)"/);
-            if (qm && qm[1]) {
-              setOriginBatch([{ turnIndex: originIdx, originalQuote: qm[1] }]);
-            }
+          if ((!activeOriginMeta || !activeOriginMeta.originalQuote) && effectiveOrigQuote) {
+            setOriginBatch([{ turnIndex: originIdx, originalQuote: effectiveOrigQuote }]);
           }
           patchBackToOrigin(extractRawAnswerText(respBlock), optBtn, {
             selectedIndex: opt.index,
@@ -1649,8 +1681,8 @@
         };
         bar.appendChild(optBtn);
       });
-    } else if (isLatestBlock && activeOriginMeta && activeOriginMeta.originalQuote) {
-      var targetCount = (Array.isArray(activeOriginMeta.targets) && activeOriginMeta.targets.length > 1)
+    } else if (effectiveOrigQuote && !alreadyApplied) {
+      var targetCount = (hasActiveOrigin && Array.isArray(activeOriginMeta.targets) && activeOriginMeta.targets.length > 1 && activeOriginMeta.originTurnIndex === originIdx)
         ? (' (' + activeOriginMeta.targets.length + ' targets)')
         : '';
 
@@ -1661,6 +1693,9 @@
 
       patchBtn.onclick = function (e) {
         e.stopPropagation();
+        if (!activeOriginMeta || activeOriginMeta.originTurnIndex !== originIdx || !activeOriginMeta.originalQuote) {
+          setOriginBatch([{ turnIndex: originIdx, originalQuote: effectiveOrigQuote }]);
+        }
         patchBackToOrigin(extractRawAnswerText(respBlock), patchBtn, null);
       };
 
