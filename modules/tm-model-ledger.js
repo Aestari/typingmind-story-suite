@@ -160,10 +160,15 @@
   }
 
   function readPageInfo(blockEl) {
-    /* Strictly check ONLY this reply's own wrapper and its ONE immediately preceding user-prompt sibling.
-       NEVER walk back into earlier turns (fixes single-page follow-ups inheriting an earlier turn's [2/2]!). */
-    var aiScope = ownMessageScope(blockEl);
+    /* Strictly check ONLY this reply's own wrapper and its exact DOM-paired user prompt above it
+       (skips Thought/Completed blocks cleanly, never crosses into earlier turns!). */
+    var scopeFn = (Core && typeof Core.ownMessageScope === 'function') ? Core.ownMessageScope : ownMessageScope;
+    var aiScope = scopeFn(blockEl);
     var m = findPagerFraction(aiScope);
+    if (!m && Core && typeof Core.getPairedUserBlockForAi === 'function') {
+      var pairedUser = Core.getPairedUserBlockForAi(blockEl);
+      if (pairedUser) m = findPagerFraction(scopeFn(pairedUser));
+    }
     if (!m && aiScope && aiScope.previousElementSibling) {
       var prev = aiScope.previousElementSibling;
       if (

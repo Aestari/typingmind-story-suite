@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.6';
+  var VERSION = '2.2.7';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -498,7 +498,11 @@
     var primary = Array.from(
       root.querySelectorAll('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]')
     ).filter(function (el) {
-      return !el.closest('[data-element-id="user-message"], [data-message-role="user"]') && !isInsideTMUI(el);
+      return (
+        !el.closest('[data-element-id="user-message"], [data-message-role="user"]') &&
+        !el.querySelector('[data-element-id="user-message"], [data-message-role="user"]') &&
+        !isInsideTMUI(el)
+      );
     });
     if (primary.length > 0) return outermostBlocks(primary);
     var fallback = Array.from(root.querySelectorAll('.prose, .markdown-body')).filter(function (el) {
@@ -1655,11 +1659,31 @@
     return el;
   }
 
+  function getPairedUserBlockForAi(aiBlock) {
+    if (!aiBlock) return null;
+    var uBlocks = getUserBlocks();
+    var aBlocks = getAssistantBlocks();
+    var aiIdx = aBlocks.indexOf(aiBlock);
+    var prevAi = aiIdx > 0 ? aBlocks[aiIdx - 1] : null;
+    var paired = null;
+    for (var i = 0; i < uBlocks.length; i++) {
+      var u = uBlocks[i];
+      var isBeforeAi = !!(u.compareDocumentPosition(aiBlock) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (!isBeforeAi) continue;
+      if (prevAi) {
+        var isAfterPrevAi = !!(prevAi.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (!isAfterPrevAi) continue;
+      }
+      paired = u;
+    }
+    return paired;
+  }
+
   function findNativePagerForTurn(turnIdx) {
     var aiBlocks = getAssistantBlocks();
     var userBlocks = getUserBlocks();
     var targetAi = aiBlocks[turnIdx - 1] || null;
-    var targetUser = userBlocks[turnIdx - 1] || null;
+    var pairedUser = targetAi ? getPairedUserBlockForAi(targetAi) : (userBlocks[turnIdx - 1] || null);
 
     function scanScopeForPager(rootEl) {
       if (!rootEl) return null;
@@ -1697,23 +1721,8 @@
       return null;
     }
 
-    /* Strictly scope to THIS turn's paired prompt and reply wrapper — never cross into earlier turns! */
-    var aiScope = ownMessageScope(targetAi);
-    var pairedUserScope = null;
-    if (aiScope && aiScope.previousElementSibling) {
-      var prev = aiScope.previousElementSibling;
-      if (
-        prev.querySelector('[data-element-id="user-message"], [data-message-role="user"]') &&
-        !prev.querySelector('[data-element-id="ai-response"], [data-message-role="assistant"]')
-      ) {
-        pairedUserScope = prev;
-      }
-    }
-    if (!pairedUserScope && targetUser && !targetAi) {
-      pairedUserScope = ownMessageScope(targetUser);
-    }
-
-    var searchScopes = [pairedUserScope, aiScope];
+    /* Strictly scope to THIS turn's paired prompt & reply wrapper (skips Thought/Completed blocks cleanly, never crosses into earlier turns!) */
+    var searchScopes = [ownMessageScope(pairedUser), ownMessageScope(targetAi)];
     for (var s = 0; s < searchScopes.length; s++) {
       var found = scanScopeForPager(searchScopes[s]);
       if (found) return found;
@@ -1722,13 +1731,23 @@
   }
 
   var activeStepTimer = null;
+  var activeStepSeqId = 0;
+  function cancelActiveStepper() {
+    activeStepSeqId++;
+    if (activeStepTimer) {
+      clearTimeout(activeStepTimer);
+      activeStepTimer = null;
+    }
+  }
   function stepNativeTurnToPage(turnIdx, targetPageNum, onDone) {
-    if (activeStepTimer) { clearTimeout(activeStepTimer); activeStepTimer = null; }
+    cancelActiveStepper();
+    var mySeq = activeStepSeqId;
     var target = parseInt(targetPageNum, 10);
     if (!target || target < 1) { if (onDone) onDone(null); return; }
     var attempts = 0;
 
     function tick() {
+      if (mySeq !== activeStepSeqId) return;
       if (++attempts > 45) {
         activeStepTimer = null;
         if (onDone) onDone(findNativePagerForTurn(turnIdx));
@@ -1854,7 +1873,7 @@
     var mLinked = (window.location.search || '').match(/[?&]tm_split_linked=([01])/);
     var initTurn = mTurn ? parseInt(mTurn[1], 10) : 1;
     var initPage = mPage ? parseInt(mPage[1], 10) : 0;
-    var initLinked = !mLinked || mLinked[1] === '1';
+    var childLinkedMode = !mLinked || mLinked[1] === '1';
 
     var initSteps = [];
     if (mPath && mPath[1]) {
@@ -1875,8 +1894,10 @@
 
     if (initSteps.length > 0) {
       setTimeout(function () {
+        if (!childLinkedMode) return;
         stepPathSequential(initSteps, 0, function (ctrl) {
-          if (initLinked) setNativePagersLocked(true);
+          /* Always check LIVE childLinkedMode so switching to Independent never gets re-locked! */
+          setNativePagersLocked(!!childLinkedMode);
           if (initTurn > 1) scrollToTurn(initTurn);
           try {
             window.parent.postMessage({
@@ -1898,15 +1919,18 @@
     window.addEventListener('message', function (e) {
       if (e.origin !== window.location.origin || !e.data || typeof e.data !== 'object') return;
       if (e.data.type === 'TM_SPLIT_SET_LINKED') {
-        setNativePagersLocked(!!e.data.linked);
+        childLinkedMode = !!e.data.linked;
+        if (!childLinkedMode) cancelActiveStepper();
+        setNativePagersLocked(childLinkedMode);
       } else if (e.data.type === 'TM_SPLIT_SWIPE_FX') {
         triggerSplitSwipeFx(e.data.dir || 1);
       } else if (e.data.type === 'TM_SPLIT_SCROLL_TO_TURN') {
         scrollToTurn(e.data.turnIdx || 1);
       } else if (e.data.type === 'TM_SPLIT_GOTO_PAGE') {
+        if (e.data.linked !== undefined) childLinkedMode = !!e.data.linked;
         if (e.data.dir) triggerSplitSwipeFx(e.data.dir);
         stepNativeTurnToPage(e.data.turnIdx || 1, e.data.targetPage, function (ctrl) {
-          if (e.data.linked !== undefined) setNativePagersLocked(!!e.data.linked);
+          setNativePagersLocked(!!childLinkedMode);
           try {
             window.parent.postMessage({
               type: 'TM_SPLIT_PAGE_ACK',
@@ -1925,8 +1949,11 @@
     _version: VERSION,
     isSplitChild: IS_SPLIT_CHILD,
     splitPaneNum: SPLIT_PANE_NUM,
+    ownMessageScope: ownMessageScope,
+    getPairedUserBlockForAi: getPairedUserBlockForAi,
     findNativePagerForTurn: findNativePagerForTurn,
     stepNativeTurnToPage: stepNativeTurnToPage,
+    cancelActiveStepper: cancelActiveStepper,
     setNativePagersLocked: setNativePagersLocked,
     triggerSplitSwipeFx: triggerSplitSwipeFx,
     ensureSplitFxStyle: ensureSplitFxStyle,

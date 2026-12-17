@@ -493,6 +493,9 @@
   }
 
   function broadcastLinkedLockState() {
+    if (!linkedMode && Core && typeof Core.cancelActiveStepper === 'function') {
+      Core.cancelActiveStepper();
+    }
     if (Core && typeof Core.setNativePagersLocked === 'function') {
       Core.setNativePagersLocked(linkedMode);
     }
@@ -521,8 +524,12 @@
 
     /* Column 1 (native host TypingMind) -> windowStartPage */
     if (Core && typeof Core.stepNativeTurnToPage === 'function') {
-      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage, function () {
-        if (linkedMode && Core.setNativePagersLocked) Core.setNativePagersLocked(true);
+      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage, function (ctrl) {
+        if (ctrl && ctrl.totalPages > 1 && ctrl.totalPages !== totalPages) {
+          totalPages = ctrl.totalPages;
+          renderTopbarAndArrows();
+        }
+        if (Core.setNativePagersLocked) Core.setNativePagersLocked(linkedMode);
       });
     }
 
@@ -739,6 +746,9 @@
     splitActive = false;
     ancestorPathPrefix = '';
     paneIframes = [];
+    if (Core && typeof Core.cancelActiveStepper === 'function') {
+      Core.cancelActiveStepper();
+    }
     if (Core && typeof Core.setNativePagersLocked === 'function') {
       Core.setNativePagersLocked(false);
     }
