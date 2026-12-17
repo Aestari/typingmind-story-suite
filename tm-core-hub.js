@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.2';
+  var VERSION = '2.2.3';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1729,8 +1729,8 @@
         'body.tm-split-child-pane [data-element-id="sidebar"],',
         'body.tm-split-child-pane [data-element-id="sidebar-container"],',
         'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }',
-        'body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 10px !important; padding-right: 28px !important; box-sizing: border-box !important; }',
-        'body.tm-split-child-pane [data-element-id="chat-space-wrapper"] { width: 100% !important; max-width: 100% !important; }'
+        'html body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 8px !important; padding-right: 48px !important; box-sizing: border-box !important; }',
+        'html body.tm-split-child-pane [data-element-id="chat-space-wrapper"] { width: 100% !important; max-width: 100% !important; }'
       ].join('\n');
       markUI(cs);
       document.head.appendChild(cs);

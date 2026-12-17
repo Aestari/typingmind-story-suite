@@ -114,9 +114,9 @@
     '  padding-top: 34px !important;',
     '  box-sizing: border-box !important;',
     '}',
-    'body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] {',
-    '  padding-left: 10px !important;',
-    '  padding-right: 28px !important;',
+    'html body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] {',
+    '  padding-left: 8px !important;',
+    '  padding-right: 48px !important;',
     '  box-sizing: border-box !important;',
     '}',
     '#' + TOPBAR_ID + ' {',
@@ -226,20 +226,41 @@
     );
   }
 
-  /* --- Synced Scrolling Across Host Column 1 & Live Child Iframes --- */
+  /* --- Capture-Level Synced Scrolling Across Host Column 1 & Live Child Iframes --- */
+  function isValidChatScroller(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.tagName === 'PRE') return false;
+    if (el.closest && el.closest('[data-tm-ui="1"], [data-element-id="sidebar"], [data-element-id="sidebar-container"]')) return false;
+    if (el.clientHeight < 150) return false;
+    return el.scrollHeight > el.clientHeight + 20;
+  }
+
   function findScrollContainerInDoc(doc) {
     if (!doc) return null;
+    if (doc.__tmLastRealScroller && doc.body && doc.body.contains(doc.__tmLastRealScroller) && isValidChatScroller(doc.__tmLastRealScroller)) {
+      return doc.__tmLastRealScroller;
+    }
     var msgCont = doc.querySelector('[data-element-id="chat-messages-container"]');
     var cur = msgCont;
     while (cur && cur !== doc.body && cur !== doc.documentElement) {
-      var st = doc.defaultView ? doc.defaultView.getComputedStyle(cur) : null;
-      if (st && /(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 20) {
-        return cur;
-      }
+      if (isValidChatScroller(cur)) return cur;
       cur = cur.parentElement;
     }
-    var wrap = doc.querySelector('[data-element-id="chat-space-wrapper"]');
-    if (wrap && wrap.scrollHeight > wrap.clientHeight + 20) return wrap;
+    var wrap = doc.querySelector('[data-element-id="chat-space-wrapper"]') || doc.querySelector('main');
+    if (wrap) {
+      if (isValidChatScroller(wrap)) return wrap;
+      var innerDivs = wrap.querySelectorAll('div');
+      var best = null;
+      var bestH = 0;
+      for (var i = 0; i < innerDivs.length; i++) {
+        var d = innerDivs[i];
+        if (isValidChatScroller(d) && d.clientHeight > bestH) {
+          best = d;
+          bestH = d.clientHeight;
+        }
+      }
+      if (best) return best;
+    }
     return doc.scrollingElement || doc.documentElement;
   }
 
@@ -249,6 +270,20 @@
   }
 
   function alignAllColumnsToActiveTurn() {
+    var docs = [document];
+    paneIframes.forEach(function (ifr) {
+      try { if (ifr && ifr.contentDocument) docs.push(ifr.contentDocument); } catch (e) {}
+    });
+
+    if (activeTurnIdx <= 1) {
+      docs.forEach(function (d) {
+        var sc = findScrollContainerInDoc(d);
+        if (sc) sc.scrollTop = 0;
+        if (d.defaultView) d.defaultView.scrollTo(0, 0);
+      });
+      return;
+    }
+
     if (Core && typeof Core.scrollToTurn === 'function') {
       Core.scrollToTurn(activeTurnIdx);
     }
@@ -274,39 +309,44 @@
       try { if (ifr && ifr.contentDocument) docs.push(ifr.contentDocument); } catch (e) {}
     });
 
-    function bindScroller(sourceDoc) {
-      var scroller = findScrollContainerInDoc(sourceDoc);
-      if (!scroller) return;
-      var targetObj = (scroller === sourceDoc.scrollingElement || scroller === sourceDoc.documentElement)
-        ? sourceDoc.defaultView
-        : scroller;
-      if (!targetObj) return;
-
-      var onScroll = function () {
+    function bindCapturedScroll(sourceDoc) {
+      if (!sourceDoc) return;
+      var onScroll = function (e) {
         if (!syncScrollMode || isSyncingScroll) return;
-        var sEl = findScrollContainerInDoc(sourceDoc);
-        if (!sEl) return;
-        var maxS = sEl.scrollHeight - sEl.clientHeight;
-        if (maxS <= 0) return;
-        var ratio = sEl.scrollTop / maxS;
+        var rawTarget = e.target;
+        var sEl = (rawTarget === sourceDoc || rawTarget === sourceDoc.documentElement || rawTarget === sourceDoc.body)
+          ? (sourceDoc.scrollingElement || sourceDoc.documentElement)
+          : rawTarget;
+
+        if (!sEl || (sEl !== sourceDoc.scrollingElement && sEl !== sourceDoc.documentElement && !isValidChatScroller(sEl))) {
+          return;
+        }
+        sourceDoc.__tmLastRealScroller = sEl;
+
+        var topPx = sEl.scrollTop;
         isSyncingScroll = true;
         docs.forEach(function (otherDoc) {
           if (otherDoc === sourceDoc) return;
           var oEl = findScrollContainerInDoc(otherDoc);
           if (!oEl) return;
-          var oMax = oEl.scrollHeight - oEl.clientHeight;
-          if (oMax > 0) oEl.scrollTop = Math.round(ratio * oMax);
+          var oMax = Math.max(0, oEl.scrollHeight - oEl.clientHeight);
+          oEl.scrollTop = Math.min(topPx, oMax);
         });
-        setTimeout(function () { isSyncingScroll = false; }, 24);
+        if (window.requestAnimationFrame) {
+          window.requestAnimationFrame(function () { isSyncingScroll = false; });
+        } else {
+          setTimeout(function () { isSyncingScroll = false; }, 16);
+        }
       };
 
-      targetObj.addEventListener('scroll', onScroll, { passive: true });
+      /* Capture phase catches EVERY non-bubbling inner scroll container automatically! */
+      sourceDoc.addEventListener('scroll', onScroll, true);
       scrollCleanupFns.push(function () {
-        targetObj.removeEventListener('scroll', onScroll);
+        sourceDoc.removeEventListener('scroll', onScroll, true);
       });
     }
 
-    docs.forEach(bindScroller);
+    docs.forEach(bindCapturedScroll);
   }
 
   function syncSplitGeometry() {
