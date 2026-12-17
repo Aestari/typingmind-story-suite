@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.5';
+  var VERSION = '2.2.6';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1635,11 +1635,24 @@
 
   function triggerSplitSwipeFx(dir) {
     ensureSplitFxStyle();
-    var target = document.querySelector('[data-element-id="chat-messages-container"]') || getChatRoot();
+    var target =
+      document.querySelector('.dynamic-chat-content-container') ||
+      document.querySelector('[data-element-id="chat-space-middle-part"]') ||
+      document.querySelector('[data-element-id="chat-messages-container"]') ||
+      getChatRoot();
     if (!target) return;
     target.classList.remove('tm-split-fx-next', 'tm-split-fx-prev');
     void target.offsetWidth;
     target.classList.add(dir > 0 ? 'tm-split-fx-next' : 'tm-split-fx-prev');
+  }
+
+  function ownMessageScope(el) {
+    if (!el) return null;
+    var msgWrap = el.closest('[class*="message-index-"]');
+    if (msgWrap) return msgWrap;
+    var rb = el.closest('[data-element-id="response-block"]');
+    if (rb) return rb;
+    return el;
   }
 
   function findNativePagerForTurn(turnIdx) {
@@ -1650,6 +1663,15 @@
 
     function scanScopeForPager(rootEl) {
       if (!rootEl) return null;
+      /* Never scan the entire chat container or cross into other turns */
+      if (
+        rootEl.classList &&
+        (rootEl.classList.contains('dynamic-chat-content-container') ||
+          rootEl.getAttribute('data-element-id') === 'chat-space-middle-part' ||
+          rootEl.getAttribute('data-element-id') === 'chat-space-background')
+      ) {
+        return null;
+      }
       var nodes = rootEl.querySelectorAll('span, div, p');
       for (var i = 0; i < nodes.length; i++) {
         var n = nodes[i];
@@ -1675,14 +1697,23 @@
       return null;
     }
 
-    /* Check user-prompt row first (where TypingMind renders < 13 / 13 > below prompts), then AI response row */
-    var searchScopes = [];
-    if (targetUser) {
-      searchScopes.push(targetUser, targetUser.parentElement, targetUser.parentElement && targetUser.parentElement.parentElement);
+    /* Strictly scope to THIS turn's paired prompt and reply wrapper — never cross into earlier turns! */
+    var aiScope = ownMessageScope(targetAi);
+    var pairedUserScope = null;
+    if (aiScope && aiScope.previousElementSibling) {
+      var prev = aiScope.previousElementSibling;
+      if (
+        prev.querySelector('[data-element-id="user-message"], [data-message-role="user"]') &&
+        !prev.querySelector('[data-element-id="ai-response"], [data-message-role="assistant"]')
+      ) {
+        pairedUserScope = prev;
+      }
     }
-    if (targetAi) {
-      searchScopes.push(targetAi, targetAi.parentElement, targetAi.parentElement && targetAi.parentElement.parentElement);
+    if (!pairedUserScope && targetUser && !targetAi) {
+      pairedUserScope = ownMessageScope(targetUser);
     }
+
+    var searchScopes = [pairedUserScope, aiScope];
     for (var s = 0; s < searchScopes.length; s++) {
       var found = scanScopeForPager(searchScopes[s]);
       if (found) return found;

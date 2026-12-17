@@ -14,6 +14,7 @@
   var STYLE_ID = 'tm-pml-v7-style';
   var LEDGER_KEY = 'tm_pml_v7_ledger';
   var MODELS_KEY = 'tm_pml_v7_models';
+  var MANUAL_KEY = 'tm_pml_v7_manual';
 
   function loadJson(key, fallback) {
     try {
@@ -29,13 +30,13 @@
 
   var ledger = loadJson(LEDGER_KEY, {});
   var modelsList = loadJson(MODELS_KEY, []);
+  var manualMap = loadJson(MANUAL_KEY, {});
   var activePickerId = '';
   var moduleEnabled = Core ? Core.isEnabled('modelLedger') : true;
 
-  /* Track slots already present when a chat first opens so old untagged replies are NEVER mislabeled */
-  var baselineChatKey = '';
-  var baselineTurnCount = 0;
-  var baselinePagesByTurn = {}; // { [turnIdx]: totalPages }
+  /* Track ONLY actively streaming reply slot so historical/flipped pages NEVER get arbitrarily stamped */
+  var streamingSlotId = '';
+  var streamingSlotSeenAt = 0;
 
   function getCanonicalKey() {
     return Core ? Core.getChatKey() : ((window.location.hash || '').replace(/^#/, '') || window.location.pathname || 'default-chat').slice(0, 120);
@@ -107,16 +108,21 @@
 
   var css = [
     '.tm-pml-v7-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; user-select: none; }',
-    '.tm-pml-v7-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 600; background: rgba(129, 140, 248, 0.14); border: 1px solid rgba(129, 140, 248, 0.38); color: #c7d2fe; }',
+    '.tm-pml-v7-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 600; font-family: inherit; background: rgba(129, 140, 248, 0.14); border: 1px solid rgba(129, 140, 248, 0.38); color: #c7d2fe; cursor: pointer; transition: background-color 0.14s, border-color 0.14s; }',
+    '.tm-pml-v7-pill:hover, .tm-pml-v7-pill:focus-visible { background: rgba(129, 140, 248, 0.28); border-color: rgba(165, 180, 252, 0.72); color: #fff; outline: none; }',
     '.tm-pml-v7-pill.unknown { background: rgba(161, 161, 170, 0.12); border-color: rgba(161, 161, 170, 0.3); color: #a1a1aa; }',
+    '.tm-pml-v7-pill.unknown:hover, .tm-pml-v7-pill.unknown:focus-visible { background: rgba(161, 161, 170, 0.24); border-color: rgba(212, 212, 216, 0.65); color: #f4f4f5; }',
     '.tm-pml-v7-pill.paged { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; }',
+    '.tm-pml-v7-pill.paged:hover, .tm-pml-v7-pill.paged:focus-visible { background: rgba(52, 211, 153, 0.26); border-color: rgba(110, 231, 183, 0.75); color: #ecfdf5; }',
+    '.tm-pml-v7-pill-action { display: none; font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.32); border: 1px solid rgba(255, 255, 255, 0.22); color: #fff; }',
+    '.tm-pml-v7-pill:hover .tm-pml-v7-pill-action, .tm-pml-v7-pill:focus-visible .tm-pml-v7-pill-action { display: inline-flex; align-items: center; }',
     '.tm-pml-v7-btn { padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(129, 140, 248, 0.42); background: #27272a; color: #c7d2fe; font-size: 10px; font-weight: 600; cursor: pointer; }',
     '.tm-pml-v7-btn:hover { background: #3f3f46; color: #fff; }',
     '.tm-pml-v7-btn.compare { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }',
     '.tm-pml-v7-btn.hide-pg { border-color: rgba(161, 161, 170, 0.35); color: #d4d4d8; }',
     '.tm-pml-v7-btn.hide-pg.is-hidden { border-color: rgba(251, 191, 36, 0.55); background: rgba(245, 158, 11, 0.16); color: #fcd34d; }',
     '.tm-pml-v7-btn.del-pg { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }',
-    '.tm-pml-v7-picker { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #18181b; border: 1px solid rgba(129, 140, 248, 0.55); }',
+    '.tm-pml-v7-picker { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #18181b; border: 1px solid rgba(129, 140, 248, 0.55); flex-wrap: wrap; }',
     '.tm-pml-v7-select, .tm-pml-v7-input { background: #111113; color: #e4e4e7; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; font-family: inherit; max-width: 240px; }'
   ].join('\n');
 
@@ -144,19 +150,31 @@
     return null;
   }
 
+  function ownMessageScope(el) {
+    if (!el) return null;
+    var msgWrap = el.closest('[class*="message-index-"]');
+    if (msgWrap) return msgWrap;
+    var rb = el.closest('[data-element-id="response-block"]');
+    if (rb) return rb;
+    return el;
+  }
+
   function readPageInfo(blockEl) {
-    var m = findPagerFraction(blockEl) || findPagerFraction(blockEl.parentElement);
-    if (!m && blockEl.parentElement && blockEl.parentElement.parentElement) {
-      var group = blockEl.parentElement.parentElement;
-      var children = Array.from(group.children);
-      var pos = children.indexOf(blockEl.parentElement);
-      for (var i = pos - 1; i >= 0; i--) {
-        m = findPagerFraction(children[i]);
-        if (m) break;
+    /* Strictly check ONLY this reply's own wrapper and its ONE immediately preceding user-prompt sibling.
+       NEVER walk back into earlier turns (fixes single-page follow-ups inheriting an earlier turn's [2/2]!). */
+    var aiScope = ownMessageScope(blockEl);
+    var m = findPagerFraction(aiScope);
+    if (!m && aiScope && aiScope.previousElementSibling) {
+      var prev = aiScope.previousElementSibling;
+      if (
+        prev.querySelector('[data-element-id="user-message"], [data-message-role="user"]') &&
+        !prev.querySelector('[data-element-id="ai-response"], [data-message-role="assistant"]')
+      ) {
+        m = findPagerFraction(prev);
       }
     }
-    if (m) {
-      return { page: m[1], total: parseInt(m[2], 10) || 1, isPaged: m[2] !== '1', label: m[1] + '/' + m[2] };
+    if (m && parseInt(m[2], 10) > 1) {
+      return { page: m[1], total: parseInt(m[2], 10) || 1, isPaged: true, label: m[1] + '/' + m[2] };
     }
     return { page: '1', total: 1, isPaged: false, label: '1/1' };
   }
@@ -177,7 +195,18 @@
     return '';
   }
 
-  function setSavedModel(turnIdx, pageNum, modelName) {
+  function isManuallySet(turnIdx, pageNum) {
+    var ck = getCanonicalKey();
+    var lk = getLegacyKey();
+    var pStr = String(pageNum || '1');
+    var tStr = String(turnIdx);
+    return !!(
+      (manualMap[ck] && manualMap[ck][tStr] && manualMap[ck][tStr][pStr]) ||
+      (lk !== ck && manualMap[lk] && manualMap[lk][tStr] && manualMap[lk][tStr][pStr])
+    );
+  }
+
+  function setSavedModel(turnIdx, pageNum, modelName, isManual) {
     var clean = (modelName || '').trim();
     if (!clean) return;
     addModel(clean);
@@ -188,6 +217,30 @@
     if (!ledger[ck][tStr]) ledger[ck][tStr] = {};
     ledger[ck][tStr][pStr] = clean;
     saveJson(LEDGER_KEY, ledger);
+
+    if (isManual) {
+      if (!manualMap[ck]) manualMap[ck] = {};
+      if (!manualMap[ck][tStr]) manualMap[ck][tStr] = {};
+      manualMap[ck][tStr][pStr] = true;
+      saveJson(MANUAL_KEY, manualMap);
+    }
+  }
+
+  function clearSavedModel(turnIdx, pageNum) {
+    var ck = getCanonicalKey();
+    var lk = getLegacyKey();
+    var tStr = String(turnIdx);
+    var pStr = String(pageNum || '1');
+    [ck, lk].forEach(function (k) {
+      if (ledger[k] && ledger[k][tStr] && ledger[k][tStr][pStr] !== undefined) {
+        delete ledger[k][tStr][pStr];
+      }
+      if (manualMap[k] && manualMap[k][tStr] && manualMap[k][tStr][pStr] !== undefined) {
+        delete manualMap[k][tStr][pStr];
+      }
+    });
+    saveJson(LEDGER_KEY, ledger);
+    saveJson(MANUAL_KEY, manualMap);
   }
 
   function buildPicker(turnIdx, pageNum, currentModel) {
@@ -228,7 +281,7 @@
         inp.style.display = 'inline-block';
         inp.focus();
       } else if (sel.value) {
-        setSavedModel(turnIdx, pageNum, sel.value);
+        setSavedModel(turnIdx, pageNum, sel.value, true);
         activePickerId = '';
         render();
       }
@@ -237,7 +290,7 @@
     inp.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && inp.value.trim()) {
         e.preventDefault();
-        setSavedModel(turnIdx, pageNum, inp.value.trim());
+        setSavedModel(turnIdx, pageNum, inp.value.trim(), true);
         activePickerId = '';
         render();
       } else if (e.key === 'Escape') {
@@ -253,11 +306,25 @@
     ok.onclick = function () {
       var chosen = (sel.value && sel.value !== '__CUSTOM__') ? sel.value : inp.value.trim();
       if (chosen) {
-        setSavedModel(turnIdx, pageNum, chosen);
+        setSavedModel(turnIdx, pageNum, chosen, true);
         activePickerId = '';
         render();
       }
     };
+
+    var clearBtn = null;
+    if (currentModel) {
+      clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'tm-pml-v7-btn del-pg';
+      clearBtn.title = 'Clear this saved label back to Unknown';
+      clearBtn.textContent = 'Clear';
+      clearBtn.onclick = function () {
+        clearSavedModel(turnIdx, pageNum);
+        activePickerId = '';
+        render();
+      };
+    }
 
     var cancel = document.createElement('button');
     cancel.type = 'button';
@@ -271,6 +338,7 @@
     wrap.appendChild(sel);
     wrap.appendChild(inp);
     wrap.appendChild(ok);
+    if (clearBtn) wrap.appendChild(clearBtn);
     wrap.appendChild(cancel);
     return wrap;
   }
@@ -281,43 +349,35 @@
     var ck = getCanonicalKey();
     var blocks = Core ? Core.getAssistantBlocks() : [];
     var selectedNow = getSelectedModelNow();
-
-    /* On first visit to a chat, snapshot existing turns so we don't mislabel historical untagged replies */
-    var isFreshBaseline = (ck !== baselineChatKey);
-    if (isFreshBaseline) {
-      baselineChatKey = ck;
-      baselineTurnCount = blocks.length;
-      baselinePagesByTurn = {};
-      blocks.forEach(function (blk, idx) {
-        baselinePagesByTurn[idx + 1] = readPageInfo(blk).total;
-      });
-    }
+    var streamingNow = !!(Core && Core.isAIStreaming());
 
     blocks.forEach(function (blockEl, idx) {
       var turnIdx = idx + 1;
       var pInfo = readPageInfo(blockEl);
       var saved = getSavedModel(turnIdx, pInfo.page);
+      var slotId = ck + '#' + turnIdx + ':' + pInfo.page;
 
-      /* Auto-stamp ONLY genuinely new replies or newly regenerated pages (fixes historical mislabeling!) */
-      var isNewlyGeneratedTurn = !isFreshBaseline && turnIdx > baselineTurnCount;
-      var prevTotalPages = baselinePagesByTurn[turnIdx] || 1;
-      var isNewlyRegeneratedPage = !isFreshBaseline && pInfo.total > prevTotalPages && parseInt(pInfo.page, 10) === pInfo.total;
-      var isActivelyStreamingLatest = (idx === blocks.length - 1) && Core && Core.isAIStreaming();
+      /* Strict anti-mislabeling: auto-stamp ONLY when TypingMind is genuinely streaming THIS reply right now
+         (or finished streaming this exact slot within the last 4 seconds). NEVER guesses on chat load or page flip! */
+      var isActivelyStreamingLatest = streamingNow && (idx === blocks.length - 1);
+      if (isActivelyStreamingLatest) {
+        streamingSlotId = slotId;
+        streamingSlotSeenAt = Date.now();
+      }
+      var wasJustStreamed = (slotId === streamingSlotId) && ((Date.now() - streamingSlotSeenAt) < 4000);
 
-      if (!saved && selectedNow && (isNewlyGeneratedTurn || isNewlyRegeneratedPage || isActivelyStreamingLatest)) {
+      if (!saved && selectedNow && (isActivelyStreamingLatest || wasJustStreamed)) {
         var cleanLen = (Core ? Core.getCleanText(blockEl) : (blockEl.textContent || '')).length;
         if (cleanLen > 8) {
-          setSavedModel(turnIdx, pInfo.page, selectedNow);
+          setSavedModel(turnIdx, pInfo.page, selectedNow, false);
           saved = selectedNow;
         }
       }
 
-      if (turnIdx > baselineTurnCount) baselineTurnCount = turnIdx;
-      if (pInfo.total > (baselinePagesByTurn[turnIdx] || 0)) baselinePagesByTurn[turnIdx] = pInfo.total;
-
       var isUnknown = !saved;
+      var manual = !isUnknown && isManuallySet(turnIdx, pInfo.page);
+      var actionText = manual ? '✎ Override' : '✎ Set';
       var text = (isUnknown ? 'Unknown' : saved) + (pInfo.isPaged ? ' [' + pInfo.label + ']' : '');
-      var slotId = ck + '#' + turnIdx + ':' + pInfo.page;
       var wantPicker = activePickerId === slotId;
 
       var row = blockEl.querySelector(':scope > .tm-pml-v7-row');
@@ -339,7 +399,7 @@
       var showPageTools = pInfo.isPaged && Core && Core.isEnabled('pageCompare');
       var showFollowupSplit = showPageTools && turnIdx > 1 && !Core.isSplitChild && window.innerWidth >= 640;
       var showExpDel = showPageTools && Core.isExperimentalDeleteEnabled();
-      var sig = '🤖 ' + text + '|' + (showFollowupSplit ? 'S' : '0') + '|' + (showExpDel ? 'D' : 'N');
+      var sig = '🤖 ' + text + '|' + (manual ? 'M' : 'A') + '|' + (showFollowupSplit ? 'S' : '0') + '|' + (showExpDel ? 'D' : 'N');
 
       var pill = row.querySelector('.tm-pml-v7-pill');
       var hasPicker = !!row.querySelector('.tm-pml-v7-picker');
@@ -348,26 +408,35 @@
       }
 
       row.innerHTML = '';
-      pill = document.createElement('span');
-      pill.className = 'tm-pml-v7-pill' + (isUnknown ? ' unknown' : (pInfo.isPaged ? ' paged' : ''));
-      pill.dataset.slotId = slotId;
-      pill.dataset.renderSig = sig;
-      pill.textContent = '🤖 ' + text;
-      row.appendChild(pill);
 
       if (wantPicker) {
         row.appendChild(buildPicker(turnIdx, pInfo.page, saved));
       } else {
-        var setBtn = document.createElement('button');
-        setBtn.type = 'button';
-        setBtn.className = 'tm-pml-v7-btn';
-        setBtn.textContent = '✎ Set';
-        setBtn.onclick = function (e) {
+        pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'tm-pml-v7-pill' + (isUnknown ? ' unknown' : (pInfo.isPaged ? ' paged' : ''));
+        pill.dataset.slotId = slotId;
+        pill.dataset.renderSig = sig;
+        pill.title = manual
+          ? 'Manually set model — click to Override or Clear'
+          : 'Click to Set model manually';
+
+        var lblSpan = document.createElement('span');
+        lblSpan.className = 'tm-pml-v7-pill-label';
+        lblSpan.textContent = '🤖 ' + text;
+
+        var actSpan = document.createElement('span');
+        actSpan.className = 'tm-pml-v7-pill-action';
+        actSpan.textContent = actionText;
+
+        pill.appendChild(lblSpan);
+        pill.appendChild(actSpan);
+        pill.onclick = function (e) {
           e.stopPropagation();
           activePickerId = slotId;
           render();
         };
-        row.appendChild(setBtn);
+        row.appendChild(pill);
 
         if (showFollowupSplit) {
           var splitBtn = document.createElement('button');
@@ -419,7 +488,8 @@
         Core.onDomChange('tm-model-ledger', render, { debounce: 250, pauseDuringStream: false });
         Core.onChatChange('tm-model-ledger', function () {
           activePickerId = '';
-          baselineChatKey = '';
+          streamingSlotId = '';
+          streamingSlotSeenAt = 0;
           setTimeout(render, 150);
         });
       }
