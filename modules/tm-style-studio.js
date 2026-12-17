@@ -22,6 +22,8 @@
       activeTab: 'rulebook', // 'rulebook' | 'miner' | 'distill'
       rulebookTier: '1', // '1' | '2' | '3' | 'allowed'
       showDocPreview: false,
+      showAllAgentsT1: false,
+      editingWatchlistId: '',
       /* Miner state */
       minerLoading: false,
       minerStatus: '',
@@ -39,6 +41,7 @@
       distillModel: '__ALL__'
     };
     var labPopoutWin = null;
+    var docInspectorWin = null;
 
     var LAB_CSS = [
       '#' + MODAL_ID + ' { position: fixed; inset: 0; z-index: 10040; background: rgba(0, 0, 0, 0.74); display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
@@ -46,6 +49,15 @@
       '.tm-lab-resize-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 10; background: transparent; transition: background-color 0.15s; }',
       '.tm-lab-resize-grip:hover, .tm-lab-resize-grip.dragging { background: rgba(167, 139, 250, 0.55); }',
       '.tm-lab-mark { background: rgba(245, 158, 11, 0.28); color: #fef08a; border-bottom: 1.5px solid rgba(251, 191, 36, 0.75); border-radius: 3px; padding: 0 2px; font-weight: 600; }',
+      '.tm-lab-exc-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }',
+      '.tm-lab-exc-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; font-size: 10px; font-weight: 600; }',
+      '.tm-lab-exc-x { background: transparent; border: none; color: #a7f3d0; cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; }',
+      '.tm-lab-exc-x:hover { color: #fff; }',
+      '.tm-lab-doc-split { display: grid; grid-template-columns: 1.65fr 1fr; gap: 12px; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 12px 14px; }',
+      '.tm-lab-doc-pane { overflow-y: auto; background: #0d0d11; border: 1px solid rgba(255,255,255,0.12); border-radius: 9px; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; }',
+      '.tm-lab-doc-line { padding: 1px 6px; border-radius: 4px; border-left: 3px solid transparent; }',
+      '.tm-lab-doc-line.matched-t1 { background: rgba(167, 139, 250, 0.16); border-left-color: #a78bfa; }',
+      '.tm-lab-doc-line.matched-guide { background: rgba(56, 189, 248, 0.16); border-left-color: #38bdf8; }',
       '.tm-lab-shell { width: min(1060px, 96vw); height: min(88vh, 860px); background: #141418; border: 1px solid rgba(167, 139, 250, 0.45); border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.82); display: flex; flex-direction: column; overflow: hidden; }',
       '#' + MODAL_ID + '.sidebar-dock .tm-lab-shell { width: 100%; height: 100vh; border-radius: 0; border-right: none; border-top: none; border-bottom: none; border-left: 2px solid rgba(167, 139, 250, 0.5); }',
       '.tm-lab-win-shell { width: 100vw; height: 100vh; background: #141418; display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
@@ -174,9 +186,13 @@
       if (sysText && sysText.trim()) sources.push({ type: 'system', text: sysText });
       if (!sources.length) return { added: 0, total: 0 };
 
+      var activeAgKey = (typeof engine.getActiveAgentKey === 'function') ? engine.getActiveAgentKey() : '';
+      var activeAgLabel = state.detectedAgentLabel || '';
       var existingNorms = {};
       (state.sysExtractedRules || []).forEach(function (r) {
-        if (r && r.regexSource) existingNorms[r.regexSource.toLowerCase()] = true;
+        if (!r || !r.regexSource) return;
+        if (r.agentKey && activeAgKey && r.agentKey !== activeAgKey) return;
+        existingNorms[r.regexSource.toLowerCase()] = true;
       });
 
       var added = 0;
@@ -228,6 +244,8 @@
                 category: 'System / Guidelines',
                 origin: src.type === 'guideline' ? 'guideline' : 'system',
                 docSource: src.type,
+                agentKey: activeAgKey,
+                agentLabel: activeAgLabel,
                 tier: 1,
                 mode: ruleMode,
                 minPerParagraph: capInfo ? (capInfo.minPerParagraph || 0) : 0,
@@ -863,10 +881,238 @@
     }
 
     /* =====================================================================
+       INTERACTIVE FULL-PAGE SYSTEM & GUIDELINES DOC INSPECTOR (PER-AGENT)
+       ===================================================================== */
+    function openInteractiveDocInspector(initialDocTab) {
+      if (docInspectorWin && !docInspectorWin.closed) {
+        docInspectorWin.focus();
+        docInspectorWin._docTab = initialDocTab || docInspectorWin._docTab || 'system';
+        renderInteractiveDocInspector();
+        return;
+      }
+      var w = window.open('', 'TMInteractiveDocInspector', 'width=1140,height=860,resizable=yes,scrollbars=yes');
+      if (!w) {
+        if (window.TMCore) window.TMCore.showToast('Pop-up blocked — allow pop-ups for TypingMind to open the full Doc Inspector.', 3400);
+        return;
+      }
+      docInspectorWin = w;
+      w._docTab = initialDocTab || 'system';
+      w._ruleMode = 'hard';
+      w.document.open();
+      w.document.write('<!doctype html><html><head><title>🔍 System &amp; Guidelines Doc Inspector</title><style>body{margin:0;background:#141418;color:#f4f4f5;}' + LAB_CSS + '</style></head><body><div id="tm-doc-insp-root"></div></body></html>');
+      w.document.close();
+      w.addEventListener('beforeunload', function () { docInspectorWin = null; });
+      renderInteractiveDocInspector();
+    }
+
+    function renderInteractiveDocInspector() {
+      if (!docInspectorWin || docInspectorWin.closed) return;
+      var root = docInspectorWin.document.getElementById('tm-doc-insp-root');
+      if (!root) return;
+
+      engine.inspectTypingMindStore(function (info) {
+        engine.getEffectiveSystemAndGuidelines(function (sysT, guideT) {
+          if (!docInspectorWin || docInspectorWin.closed) return;
+          var docTab = docInspectorWin._docTab || 'system';
+          var agKey = (typeof engine.getActiveAgentKey === 'function') ? engine.getActiveAgentKey() : '';
+          var agName = (info && info.agentName) || state.detectedAgentLabel || 'Active Agent';
+          var curText = docTab === 'guideline' ? (guideT || '') : (sysT || '');
+
+          var agentRules = (state.sysExtractedRules || []).filter(function (r) {
+            if (!r) return false;
+            var matchAgent = !r.agentKey || !agKey || r.agentKey === agKey;
+            var matchSrc = docTab === 'guideline' ? r.docSource === 'guideline' : r.docSource !== 'guideline';
+            return matchAgent && matchSrc;
+          });
+
+          var selHint = el(document, 'span', { class: 'tm-lab-muted', text: 'Highlight any text in the document on the left to save it as a Tier 1 rule for ' + agName + ':' });
+          var modeSel = el(document, 'select', {
+            class: 'tm-lab-select',
+            style: { width: 'auto', padding: '3px 6px', fontSize: '11px' },
+            onchange: function () { docInspectorWin._ruleMode = modeSel.value; }
+          }, [
+            el(document, 'option', { value: 'hard', text: '🚫 Hard Ban' }),
+            el(document, 'option', { value: 'cap_p3', text: '📊 Cap: 3+/para' }),
+            el(document, 'option', { value: 'cap_r4', text: '📊 Cap: 4+/reply' }),
+            el(document, 'option', { value: 'contextual', text: '🎭 Contextual' })
+          ]);
+          modeSel.value = docInspectorWin._ruleMode || 'hard';
+
+          function getWinSel() {
+            var s = docInspectorWin.getSelection ? docInspectorWin.getSelection() : null;
+            return s ? s.toString().trim() : '';
+          }
+
+          var head = el(document, 'div', { class: 'tm-lab-head' }, [
+            el(document, 'div', { class: 'tm-lab-title' }, [
+              el(document, 'strong', { style: { fontSize: '14px' }, text: '🔍 System Instructions & Guidelines Inspector' }),
+              el(document, 'span', { class: 'tm-lab-agent-pill', text: agName })
+            ]),
+            el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm primary',
+              text: '⚡ Auto-Extract T1 for This Agent',
+              onclick: function () {
+                extractTier1RulesFromDocs(sysT, guideT);
+                renderInteractiveDocInspector();
+                renderLabModal();
+              }
+            })
+          ]);
+
+          var tabs = el(document, 'div', { class: 'tm-lab-tabs' }, [
+            el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-tab' + (docTab === 'system' ? ' active' : ''),
+              text: '📜 System Instructions (' + (sysT ? sysT.length.toLocaleString() : 0) + ' chars)',
+              onclick: function () { docInspectorWin._docTab = 'system'; renderInteractiveDocInspector(); }
+            }),
+            el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-tab' + (docTab === 'guideline' ? ' active' : ''),
+              text: '📄 Guidelines Doc' + (state.detectedGuidelineDocName ? ' — ' + state.detectedGuidelineDocName : '') + ' (' + (guideT ? guideT.length.toLocaleString() : 0) + ' chars)',
+              onclick: function () { docInspectorWin._docTab = 'guideline'; renderInteractiveDocInspector(); }
+            })
+          ]);
+
+          var bar = el(document, 'div', { style: { padding: '8px 14px', background: '#101014', borderBottom: '1px solid rgba(255,255,255,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } }, [
+            selHint,
+            el(document, 'div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, [
+              el(document, 'button', {
+                type: 'button',
+                class: 'tm-lab-btn sm',
+                text: '↔ Expand to Full Line',
+                onclick: function () {
+                  var s = docInspectorWin.getSelection ? docInspectorWin.getSelection() : null;
+                  if (!s || s.rangeCount === 0) return;
+                  var n = s.anchorNode;
+                  var elN = n && (n.nodeType === 1 ? n : n.parentElement);
+                  var lineDiv = elN && elN.closest ? elN.closest('.tm-lab-doc-line') : null;
+                  if (lineDiv) {
+                    var rng = docInspectorWin.document.createRange();
+                    rng.selectNodeContents(lineDiv);
+                    s.removeAllRanges();
+                    s.addRange(rng);
+                  }
+                }
+              }),
+              modeSel,
+              el(document, 'button', {
+                type: 'button',
+                class: 'tm-lab-btn sm violet',
+                text: '+ Save Highlight as 🔴 Tier 1 Rule',
+                onclick: function () {
+                  var picked = getWinSel();
+                  if (!picked || picked.length < 2) { docInspectorWin.alert('Highlight a word, phrase, or line in the document first.'); return; }
+                  var triggerTerm = picked;
+                  if (picked.length > 45) {
+                    var qMatch = picked.match(/["“]([^"”\n]{2,55})["”]/);
+                    triggerTerm = qMatch ? cleanQuotedToken(qMatch[1]) : (docInspectorWin.prompt('Enter the exact word or phrase to match for this highlighted rule:', picked.slice(0, 40)) || '').trim();
+                    if (!triggerTerm) return;
+                  }
+                  var rxSrc = '\\b' + escapeRx(triggerTerm).replace(/\s+/g, '\\s+') + '\\b';
+                  var rxObj = null;
+                  try { rxObj = new RegExp(rxSrc, 'gi'); } catch (err) { rxObj = null; }
+                  var mv = modeSel.value;
+                  state.sysExtractedRules.unshift({
+                    id: (docTab === 'guideline' ? 'guidedont-' : 'sysdont-') + Date.now(),
+                    name: (mv.indexOf('cap_') === 0 ? 'Overuse: "' : 'Avoid "') + triggerTerm + '"',
+                    category: 'System / Guidelines',
+                    origin: docTab === 'guideline' ? 'guideline' : 'system',
+                    docSource: docTab,
+                    agentKey: agKey,
+                    agentLabel: agName,
+                    tier: 1,
+                    mode: mv.indexOf('cap_') === 0 ? 'cap' : (mv === 'contextual' ? 'contextual' : 'hard'),
+                    minPerParagraph: mv === 'cap_p3' ? 3 : 0,
+                    minPerReply: mv === 'cap_r4' ? 4 : 0,
+                    excludePhrases: extractExceptionPhrasesFromLine(picked),
+                    regexSource: rxSrc,
+                    regexFlags: 'gi',
+                    regex: rxObj,
+                    guidance: picked.slice(0, 220)
+                  });
+                  engine.invalidateScanCache();
+                  engine.saveAllState();
+                  engine.renderAllTargets(true);
+                  engine.updateToolbarBadge();
+                  renderInteractiveDocInspector();
+                  renderLabModal();
+                }
+              })
+            ])
+          ]);
+
+          var docPane = el(document, 'div', { class: 'tm-lab-doc-pane' });
+          if (!curText.trim()) {
+            docPane.textContent = docTab === 'guideline'
+              ? 'No Guidelines document auto-detected for this Agent yet. If TypingMind keeps this Knowledge attachment cloud-only, open "⚙️ Manual Override Guidelines" in the Training Lab to link your .txt file once.'
+              : 'No System Instructions detected for this Agent.';
+          } else {
+            curText.split(/\r?\n/).forEach(function (lineStr) {
+              var lineDiv = el(document, 'div', { class: 'tm-lab-doc-line', text: lineStr || ' ' });
+              var cleanLine = lineStr.replace(/^[-*•\d.)\s]+/, '').replace(/\*\*/g, '').trim();
+              if (cleanLine.length >= 10) {
+                var hit = agentRules.find(function (r) {
+                  return r.guidance && (r.guidance.indexOf(cleanLine.slice(0, 42)) !== -1 || cleanLine.indexOf(r.guidance.slice(0, 42)) !== -1);
+                });
+                if (hit) {
+                  lineDiv.classList.add(docTab === 'guideline' ? 'matched-guide' : 'matched-t1');
+                  lineDiv.title = 'Tracked by Tier 1 Rule: ' + hit.name;
+                }
+              }
+              docPane.appendChild(lineDiv);
+            });
+          }
+
+          var sidePane = el(document, 'div', { style: { overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' } }, [
+            el(document, 'strong', { style: { fontSize: '12px', color: '#fca5a5' }, text: 'Active Tier 1 Rules for This Doc (' + agentRules.length + ')' })
+          ]);
+          if (!agentRules.length) {
+            sidePane.appendChild(el(document, 'div', { class: 'tm-lab-muted', text: 'Highlight any rule line on the left and click "+ Save Highlight as 🔴 Tier 1 Rule", or click "⚡ Auto-Extract T1".' }));
+          } else {
+            agentRules.forEach(function (r) {
+              sidePane.appendChild(el(document, 'div', { class: 'tm-lab-card t1' }, [
+                el(document, 'div', { class: 'tm-lab-row' }, [
+                  el(document, 'strong', { style: { fontSize: '11.5px' }, text: r.name }),
+                  el(document, 'button', {
+                    type: 'button',
+                    class: 'tm-lab-btn sm danger',
+                    text: '✕',
+                    onclick: function () {
+                      state.sysExtractedRules = state.sysExtractedRules.filter(function (x) { return x && x.id !== r.id; });
+                      engine.invalidateScanCache();
+                      engine.saveAllState();
+                      engine.renderAllTargets(true);
+                      renderInteractiveDocInspector();
+                      renderLabModal();
+                    }
+                  })
+                ]),
+                el(document, 'div', { class: 'tm-lab-muted', text: r.guidance || '' })
+              ]));
+            });
+          }
+
+          var split = el(document, 'div', { class: 'tm-lab-doc-split' }, [docPane, sidePane]);
+          var shell = el(document, 'div', { class: 'tm-lab-win-shell' }, [head, tabs, bar, split]);
+          root.innerHTML = '';
+          root.appendChild(docInspectorWin.document.adoptNode(shell));
+        });
+      }, true);
+    }
+
+    /* =====================================================================
        RENDERING THE 3 CLEAN LAB TABS
        ===================================================================== */
     function renderRulebookTab(body, foot) {
-      var t1Count = (state.sysExtractedRules || []).length;
+      var activeAgKey = (typeof engine.getActiveAgentKey === 'function') ? engine.getActiveAgentKey() : '';
+      var visibleT1Rules = (state.sysExtractedRules || []).filter(function (r) {
+        if (!r) return false;
+        if (labState.showAllAgentsT1 || !activeAgKey || !r.agentKey) return true;
+        return r.agentKey === activeAgKey;
+      });
+      var t1Count = visibleT1Rules.length;
       var t2BuiltinCount = (engine.BUILTIN_RULES || []).length;
       var t2CustomCount = (state.customRules || []).length + (state.watchlist || []).filter(function (w) { return engine.getWatchlistTier(w) === 2; }).length;
       var t3Count = (state.watchlist || []).filter(function (w) { return engine.getWatchlistTier(w) === 3; }).length;
@@ -904,69 +1150,26 @@
       if (labState.rulebookTier === '1') {
         var guideCard = el(document, 'div', { class: 'tm-lab-card t1' });
         guideCard.appendChild(el(document, 'div', { class: 'tm-lab-row' }, [
-          el(document, 'strong', { style: { fontSize: '12.5px' }, text: '🔴 Agent Baseline: System Instructions & Guidelines Doc' }),
-          el(document, 'span', { class: 'tm-lab-badge sky', text: state.detectedGuidelineDocName ? ('📄 ' + state.detectedGuidelineDocName) : 'No Guidelines file linked' })
+          el(document, 'strong', { style: { fontSize: '12.5px' }, text: '🔴 Agent Baseline: System Instructions & Guidelines' }),
+          el(document, 'span', { class: 'tm-lab-badge sky', text: state.detectedGuidelineDocName ? ('📄 ' + state.detectedGuidelineDocName) : 'Auto-detecting from Agent' })
         ]));
         guideCard.appendChild(el(document, 'div', {
           class: 'tm-lab-muted',
-          text: 'Tier 1 rules stay locked to your Agent across model switches. Upload or paste your Guidelines doc below, then click Extract Tier 1 Rules to pull banned phrases cleanly without duplicates.'
+          text: 'Tier 1 rules are saved per Agent so each Agent keeps its own custom ruleset across model switches. Open the full Interactive Doc Inspector to view highlighted rules or highlight new lines yourself.'
         }));
-
-        var lib = Array.isArray(state.savedGuidelinesLibrary) ? state.savedGuidelinesLibrary : [];
-        if (lib.length) {
-          var libSel = el(document, 'select', {
-            class: 'tm-lab-select',
-            onchange: function () {
-              var picked = lib.find(function (g) { return g && g.id === libSel.value; });
-              if (picked) {
-                state.activeGuidelineId = picked.id;
-                state.savedGuidelinesText = picked.content || '';
-                state.detectedGuidelineDocName = picked.name || '';
-                if (state.detectedAgentLabel) state.agentToGuidelineMap[state.detectedAgentLabel.toLowerCase()] = picked.id;
-                engine.saveJSON(KEYS.activeGuideId, state.activeGuidelineId);
-                engine.saveJSON(KEYS.agentGuideMap, state.agentToGuidelineMap);
-                engine.saveAllState();
-                renderLabModal();
-              }
-            }
-          });
-          lib.forEach(function (g) {
-            var opt = el(document, 'option', { value: g.id, text: (g.name || 'Guidelines') + ' (' + (g.content ? g.content.length.toLocaleString() : 0) + ' chars)' });
-            if (g.id === state.activeGuidelineId) opt.selected = true;
-            libSel.appendChild(opt);
-          });
-          guideCard.appendChild(libSel);
-        }
-
-        var fileInput = el(document, 'input', {
-          type: 'file',
-          accept: '.txt,.md,.markdown,.json',
-          style: { display: 'none' },
-          onchange: function () {
-            var f = fileInput.files && fileInput.files[0];
-            if (!f) return;
-            var reader = new FileReader();
-            reader.onload = function () {
-              upsertGuidelineIntoLibrary(f.name, String(reader.result || ''), state.detectedAgentLabel);
-              if (window.TMCore) window.TMCore.showToast('📄 Linked Guidelines: ' + f.name, 2400);
-              renderLabModal();
-            };
-            reader.readAsText(f);
-          }
-        });
-        guideCard.appendChild(fileInput);
 
         var t1Btns = el(document, 'div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
           el(document, 'button', {
             type: 'button',
-            class: 'tm-lab-btn',
-            text: '📁 Upload Guidelines (.txt/.md)',
-            onclick: function () { fileInput.click(); }
+            class: 'tm-lab-btn violet',
+            title: 'Open full-size 2-pane interactive document view where you can see highlighted T1 rules and highlight text to pick/expand new rules',
+            text: '🔍 Open Interactive Doc Inspector',
+            onclick: function () { openInteractiveDocInspector('system'); }
           }),
           el(document, 'button', {
             type: 'button',
             class: 'tm-lab-btn',
-            text: labState.showDocPreview ? '🙈 Hide Detected Docs' : '👁️ Preview Detected Docs',
+            text: labState.showDocPreview ? '🙈 Hide Quick Preview' : '👁️ Quick Doc Status',
             onclick: function () { labState.showDocPreview = !labState.showDocPreview; renderLabModal(); }
           }),
           el(document, 'button', {
@@ -995,9 +1198,11 @@
             class: 'tm-lab-btn danger',
             text: '🗑️ Clear Extracted T1',
             onclick: function () {
-              if (!state.sysExtractedRules.length) return;
-              if (!window.confirm('Clear all auto-extracted Tier 1 rules? (Your uploaded Guidelines file stays saved so you can re-extract anytime.)')) return;
-              state.sysExtractedRules = [];
+              if (!visibleT1Rules.length) return;
+              if (!window.confirm('Clear ' + visibleT1Rules.length + ' Tier 1 rule(s) for this view?')) return;
+              var visibleSet = {};
+              visibleT1Rules.forEach(function (r) { visibleSet[r.id] = true; });
+              state.sysExtractedRules = (state.sysExtractedRules || []).filter(function (r) { return r && !visibleSet[r.id]; });
               engine.invalidateScanCache();
               engine.saveAllState();
               engine.renderAllTargets(true);
@@ -1006,13 +1211,97 @@
             }
           })
         ]);
+        if ((state.sysExtractedRules || []).length > visibleT1Rules.length || labState.showAllAgentsT1) {
+          t1Btns.appendChild(el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn' + (labState.showAllAgentsT1 ? ' primary' : ''),
+            text: labState.showAllAgentsT1 ? 'Showing All Agents' : ('Show All Agents (' + state.sysExtractedRules.length + ')'),
+            onclick: function () { labState.showAllAgentsT1 = !labState.showAllAgentsT1; renderLabModal(); }
+          }));
+        }
         guideCard.appendChild(t1Btns);
+
+        /* Deprioritized Manual Override Upload (collapsed cleanly unless needed!) */
+        var manualDetails = document.createElement('details');
+        manualDetails.style.cssText = 'margin-top:4px;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;';
+        var manualSum = document.createElement('summary');
+        manualSum.style.cssText = 'cursor:pointer;font-size:11px;color:#a1a1aa;font-weight:600;';
+        manualSum.textContent = '⚙️ Manual Override Guidelines (only needed if TypingMind stores your Agent\'s doc cloud-only)';
+        manualDetails.appendChild(manualSum);
+
+        var manualBox = el(document, 'div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' } });
+        var lib = Array.isArray(state.savedGuidelinesLibrary) ? state.savedGuidelinesLibrary : [];
+        if (lib.length) {
+          var libSel = el(document, 'select', {
+            class: 'tm-lab-select',
+            onchange: function () {
+              var picked = lib.find(function (g) { return g && g.id === libSel.value; });
+              if (picked) {
+                state.activeGuidelineId = picked.id;
+                state.savedGuidelinesText = picked.content || '';
+                state.detectedGuidelineDocName = picked.name || '';
+                if (state.detectedAgentLabel) state.agentToGuidelineMap[state.detectedAgentLabel.toLowerCase()] = picked.id;
+                engine.saveJSON(KEYS.activeGuideId, state.activeGuidelineId);
+                engine.saveJSON(KEYS.agentGuideMap, state.agentToGuidelineMap);
+                engine.saveAllState();
+                renderLabModal();
+              }
+            }
+          });
+          lib.forEach(function (g) {
+            var opt = el(document, 'option', { value: g.id, text: (g.name || 'Guidelines') + ' (' + (g.content ? g.content.length.toLocaleString() : 0) + ' chars)' });
+            if (g.id === state.activeGuidelineId) opt.selected = true;
+            libSel.appendChild(opt);
+          });
+          manualBox.appendChild(libSel);
+        }
+
+        var fileInput = el(document, 'input', {
+          type: 'file',
+          accept: '.txt,.md,.markdown,.json',
+          style: { display: 'none' },
+          onchange: function () {
+            var f = fileInput.files && fileInput.files[0];
+            if (!f) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+              upsertGuidelineIntoLibrary(f.name, String(reader.result || ''), state.detectedAgentLabel);
+              if (window.TMCore) window.TMCore.showToast('📄 Linked Manual Guidelines: ' + f.name, 2400);
+              renderLabModal();
+            };
+            reader.readAsText(f);
+          }
+        });
+        manualBox.appendChild(fileInput);
+        manualBox.appendChild(el(document, 'div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
+          el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm',
+            text: '📁 Upload Override (.txt/.md)',
+            onclick: function () { fileInput.click(); }
+          }),
+          state.savedGuidelinesText ? el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm danger',
+            text: '✕ Clear Manual Override',
+            onclick: function () {
+              state.savedGuidelinesText = '';
+              state.activeGuidelineId = '';
+              state.detectedGuidelineDocName = '';
+              engine.saveJSON(KEYS.activeGuideId, '');
+              engine.saveAllState();
+              renderLabModal();
+            }
+          }) : null
+        ]));
+        manualDetails.appendChild(manualBox);
+        guideCard.appendChild(manualDetails);
 
         if (labState.showDocPreview) {
           var prevWrap = el(document, 'div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } });
           var statusLine = el(document, 'div', { class: 'tm-lab-muted', text: 'Inspecting TypingMind System Instructions & Knowledge Base...' });
-          var sysPre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 5, readOnly: true, value: '' });
-          var guidePre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 5, readOnly: true, value: '' });
+          var sysPre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 4, readOnly: true, value: '' });
+          var guidePre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 4, readOnly: true, value: '' });
           prevWrap.appendChild(statusLine);
           prevWrap.appendChild(el(document, 'strong', { style: { fontSize: '11px', color: '#c4b5fd' }, text: 'Detected Agent System Instructions:' }));
           prevWrap.appendChild(sysPre);
@@ -1025,23 +1314,23 @@
               statusLine.textContent =
                 'Agent: ' + (info.agentName || state.detectedAgentLabel || 'Unknown') +
                 ' • System: ' + (sysT ? sysT.length.toLocaleString() + ' chars' : 'none') +
-                ' • Guidelines: ' + (guideT ? guideT.length.toLocaleString() + ' chars' + (info.knowledgeDocName || state.detectedGuidelineDocName ? (' (' + (info.knowledgeDocName || state.detectedGuidelineDocName) + ')') : '') : 'none detected — upload .txt/.md above');
+                ' • Guidelines: ' + (guideT ? guideT.length.toLocaleString() + ' chars' + (info.knowledgeDocName || state.detectedGuidelineDocName ? (' (' + (info.knowledgeDocName || state.detectedGuidelineDocName) + ')') : '') : 'not found locally in browser storage — use Manual Override above if stored cloud-only');
               sysPre.value = sysT || '(No System Instructions detected for this chat)';
-              guidePre.value = guideT || '(No Guidelines / Knowledge Base document detected — upload your .txt/.md Guidelines file once and it stays linked to this Agent!)';
+              guidePre.value = guideT || '(No local Guidelines document found in browser storage — if TypingMind stores Agent Knowledge files cloud-only, open "⚙️ Manual Override Guidelines" above to link your .txt file once!)';
             });
           }, true);
         }
 
         body.appendChild(guideCard);
 
-        if (!state.sysExtractedRules.length) {
+        if (!visibleT1Rules.length) {
           body.appendChild(el(document, 'div', {
             class: 'tm-lab-muted',
-            text: 'No Tier 1 rules extracted yet. Upload your Agent Guidelines file (or rely on TypingMind\'s Agent System Instructions) and click "⚡ Extract Tier 1 Rules".'
+            text: 'No Tier 1 rules saved for this Agent yet. Click "🔍 Open Interactive Doc Inspector" to hand-pick rules from your docs, or click "⚡ Extract Tier 1 Rules".'
           }));
         } else {
           var list = el(document, 'div', { class: 'tm-lab-grid-2' });
-          state.sysExtractedRules.forEach(function (r, idx) {
+          visibleT1Rules.forEach(function (r) {
             var enabled = engine.isRuleEnabled(r);
             var cb = el(document, 'input', {
               type: 'checkbox',
@@ -1084,6 +1373,49 @@
             ]);
             modeSel.value = curModeVal;
 
+            /* Interactive Contextual Exclusions Chips + "+ Exclude" button */
+            if (!Array.isArray(r.excludePhrases)) r.excludePhrases = [];
+            var excRowChildren = r.excludePhrases.map(function (exStr, exIdx) {
+              return el(document, 'span', { class: 'tm-lab-exc-chip' }, [
+                '✅ "' + exStr + '"',
+                el(document, 'button', {
+                  type: 'button',
+                  class: 'tm-lab-exc-x',
+                  title: 'Remove exclusion',
+                  text: '×',
+                  onclick: function () {
+                    r.excludePhrases.splice(exIdx, 1);
+                    engine.invalidateScanCache();
+                    engine.saveAllState();
+                    engine.renderAllTargets(true);
+                    renderLabModal();
+                  }
+                })
+              ]);
+            });
+            excRowChildren.push(el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm',
+              style: { padding: '1px 6px', fontSize: '10px' },
+              title: 'Add a contextual phrase that should NOT trigger this rule (e.g. "Oh Jesus", "goddamn")',
+              text: '+ Exclude',
+              onclick: function () {
+                var hostWin = (labPopoutWin && !labPopoutWin.closed) ? labPopoutWin : window;
+                var addedExc = hostWin.prompt('Add an allowed contextual phrase to exclude from "' + r.name + '" (e.g. Oh God, goddamn):');
+                if (addedExc && addedExc.trim()) {
+                  var cleanExc = addedExc.trim();
+                  if (r.excludePhrases.indexOf(cleanExc) === -1) {
+                    r.excludePhrases.push(cleanExc);
+                    if (r.mode === 'hard') r.mode = 'contextual';
+                    engine.invalidateScanCache();
+                    engine.saveAllState();
+                    engine.renderAllTargets(true);
+                    renderLabModal();
+                  }
+                }
+              }
+            }));
+
             list.appendChild(el(document, 'div', { class: 'tm-lab-card t1' }, [
               el(document, 'div', { class: 'tm-lab-row' }, [
                 el(document, 'label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: '600', fontSize: '12px' } }, [cb, r.name || 'Tier 1 Rule']),
@@ -1094,7 +1426,7 @@
                     class: 'tm-lab-btn sm danger',
                     text: '✕',
                     onclick: function () {
-                      state.sysExtractedRules.splice(idx, 1);
+                      state.sysExtractedRules = state.sysExtractedRules.filter(function (x) { return x && x.id !== r.id; });
                       engine.invalidateScanCache();
                       engine.saveAllState();
                       engine.renderAllTargets(true);
@@ -1103,9 +1435,7 @@
                   })
                 ])
               ]),
-              (Array.isArray(r.excludePhrases) && r.excludePhrases.length)
-                ? el(document, 'div', { style: { fontSize: '10.5px', color: '#6ee7b7' }, text: '✅ Auto-excludes: ' + r.excludePhrases.map(function (x) { return '"' + x + '"'; }).join(', ') })
-                : null,
+              el(document, 'div', { class: 'tm-lab-exc-row' }, excRowChildren),
               el(document, 'div', { class: 'tm-lab-muted', text: r.guidance || '' })
             ]));
           });
@@ -1247,42 +1577,108 @@
           ]));
         });
 
-        (state.watchlist || []).forEach(function (w) {
-          if (!w || engine.getWatchlistTier(w) !== 2) return;
-          hasAnyT2 = true;
-          var rLabel = (w.rules && w.rules.length) ? w.rules.join(' + ') : 'Frequent Habit';
-          t2List.appendChild(el(document, 'div', { class: 'tm-lab-card t2' }, [
-            el(document, 'div', { class: 'tm-lab-row' }, [
-              el(document, 'strong', { style: { fontSize: '12px' }, text: rLabel }),
-              el(document, 'div', { style: { display: 'flex', gap: '4px', alignItems: 'center' } }, [
-                el(document, 'span', { class: 'tm-lab-badge amber', text: 'x' + (w.strikes || 2) }),
+        function buildWatchlistCard(w, tierClass) {
+          var isEditing = labState.editingWatchlistId === w.id;
+          var rLabel = (w.rules && w.rules.length) ? w.rules.join(' + ') : (tierClass === 't2' ? 'Frequent Habit' : 'Personal Flag');
+
+          if (isEditing) {
+            var phEd = el(document, 'input', { class: 'tm-lab-input', value: w.phrase || '', placeholder: 'Flagged word or phrase...' });
+            var catEd = el(document, 'input', { class: 'tm-lab-input', value: rLabel, placeholder: 'Category / rule name...' });
+            var noteEd = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 2, value: w.note || '', placeholder: 'Desired fix / replacement guidance...' });
+            return el(document, 'div', { class: 'tm-lab-card ' + tierClass }, [
+              el(document, 'strong', { style: { fontSize: '11.5px', color: '#7dd3fc' }, text: '✏️ Editing Flag' }),
+              phEd,
+              catEd,
+              noteEd,
+              el(document, 'div', { style: { display: 'flex', gap: '6px', justifyContent: 'flex-end' } }, [
                 el(document, 'button', {
                   type: 'button',
-                  class: 'tm-lab-btn sm',
-                  title: 'Demote back to Tier 3 Personal Flags',
-                  text: '⬇️ T3',
+                  class: 'tm-lab-btn sm primary',
+                  text: '💾 Save',
                   onclick: function () {
-                    engine.setWatchlistItemTier(w.id, 3);
-                    renderLabModal();
-                  }
-                }),
-                el(document, 'button', {
-                  type: 'button',
-                  class: 'tm-lab-btn sm danger',
-                  text: '✕',
-                  onclick: function () {
-                    state.watchlist = state.watchlist.filter(function (x) { return x && x.id !== w.id; });
+                    var np = phEd.value.trim();
+                    if (!np) return;
+                    w.phrase = np.slice(0, 260);
+                    w.rules = catEd.value.split('+').map(function (s) { return s.trim(); }).filter(Boolean);
+                    if (!w.rules.length) w.rules = ['Personal Flag'];
+                    w.note = noteEd.value.trim();
+                    w.tokens = engine.tokenize(w.phrase);
+                    labState.editingWatchlistId = '';
                     engine.invalidateScanCache();
                     engine.saveAllState();
                     engine.renderAllTargets(true);
                     renderLabModal();
                   }
+                }),
+                el(document, 'button', {
+                  type: 'button',
+                  class: 'tm-lab-btn sm',
+                  text: 'Cancel',
+                  onclick: function () { labState.editingWatchlistId = ''; renderLabModal(); }
                 })
               ])
+            ]);
+          }
+
+          var btns = [];
+          if (tierClass === 't2') {
+            btns.push(el(document, 'span', { class: 'tm-lab-badge amber', text: 'x' + (w.strikes || 2) }));
+            btns.push(el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm',
+              title: 'Edit phrase, category, or fix note',
+              text: '✏️',
+              onclick: function () { labState.editingWatchlistId = w.id; renderLabModal(); }
+            }));
+            btns.push(el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm',
+              title: 'Demote back to Tier 3 Personal Flags',
+              text: '⬇️ T3',
+              onclick: function () { engine.setWatchlistItemTier(w.id, 3); renderLabModal(); }
+            }));
+          } else {
+            btns.push(el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm',
+              title: 'Edit phrase, category, or fix note',
+              text: '✏️ Edit',
+              onclick: function () { labState.editingWatchlistId = w.id; renderLabModal(); }
+            }));
+            btns.push(el(document, 'button', {
+              type: 'button',
+              class: 'tm-lab-btn sm primary',
+              text: '⬆️ Promote to T2',
+              onclick: function () { engine.setWatchlistItemTier(w.id, 2); renderLabModal(); }
+            }));
+          }
+          btns.push(el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm danger',
+            text: '✕',
+            onclick: function () {
+              state.watchlist = state.watchlist.filter(function (x) { return x && x.id !== w.id; });
+              engine.invalidateScanCache();
+              engine.saveAllState();
+              engine.renderAllTargets(true);
+              renderLabModal();
+            }
+          }));
+
+          return el(document, 'div', { class: 'tm-lab-card ' + tierClass }, [
+            el(document, 'div', { class: 'tm-lab-row' }, [
+              el(document, 'strong', { style: { fontSize: '12px' }, text: rLabel }),
+              el(document, 'div', { style: { display: 'flex', gap: '4px', alignItems: 'center' } }, btns)
             ]),
-            el(document, 'div', { style: { fontSize: '11.5px', fontStyle: 'italic', color: '#fde68a' }, text: '"' + (w.phrase || '') + '"' }),
+            el(document, 'div', { style: { fontSize: '11.5px', fontStyle: 'italic', color: tierClass === 't2' ? '#fde68a' : '#fef08a' }, text: '"' + (w.phrase || '') + '"' }),
             w.note ? el(document, 'div', { class: 'tm-lab-muted', text: w.note }) : null
-          ]));
+          ]);
+        }
+
+        (state.watchlist || []).forEach(function (w) {
+          if (!w || engine.getWatchlistTier(w) !== 2) return;
+          hasAnyT2 = true;
+          t2List.appendChild(buildWatchlistCard(w, 't2'));
         });
 
         if (hasAnyT2) body.appendChild(t2List);
@@ -1295,7 +1691,7 @@
         var t3Items = (state.watchlist || []).filter(function (w) { return w && engine.getWatchlistTier(w) === 3; });
         body.appendChild(el(document, 'div', {
           class: 'tm-lab-muted',
-          text: 'Tier 3 holds items you explicitly logged via "🚫 Not This" or "📌 Flag T3" in the Catcher. When an annoyance keeps repeating, click ⬆️ Promote to T2.'
+          text: 'Tier 3 holds personal flags you explicitly logged via "🚫 Not This". Click ✏️ Edit to refine any flag, or ⬆️ Promote to T2 when an annoyance keeps repeating.'
         }));
         if (!t3Items.length) {
           body.appendChild(el(document, 'div', { class: 'tm-lab-muted', text: 'No Tier 3 personal flags logged yet.' }));
@@ -1303,11 +1699,57 @@
         }
         var t3Grid = el(document, 'div', { class: 'tm-lab-grid-2' });
         t3Items.forEach(function (w) {
-          var rLabel = (w.rules && w.rules.length) ? w.rules.join(' + ') : 'Flagged';
+          var isEditing3 = labState.editingWatchlistId === w.id;
+          var rLabel3 = (w.rules && w.rules.length) ? w.rules.join(' + ') : 'Flagged';
+          if (isEditing3) {
+            var phEd3 = el(document, 'input', { class: 'tm-lab-input', value: w.phrase || '', placeholder: 'Flagged word or phrase...' });
+            var catEd3 = el(document, 'input', { class: 'tm-lab-input', value: rLabel3, placeholder: 'Category / rule name...' });
+            var noteEd3 = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 2, value: w.note || '', placeholder: 'Desired fix / replacement guidance...' });
+            t3Grid.appendChild(el(document, 'div', { class: 'tm-lab-card t3' }, [
+              el(document, 'strong', { style: { fontSize: '11.5px', color: '#7dd3fc' }, text: '✏️ Editing Personal Flag' }),
+              phEd3,
+              catEd3,
+              noteEd3,
+              el(document, 'div', { style: { display: 'flex', gap: '6px', justifyContent: 'flex-end' } }, [
+                el(document, 'button', {
+                  type: 'button',
+                  class: 'tm-lab-btn sm primary',
+                  text: '💾 Save',
+                  onclick: function () {
+                    var np3 = phEd3.value.trim();
+                    if (!np3) return;
+                    w.phrase = np3.slice(0, 260);
+                    w.rules = catEd3.value.split('+').map(function (s) { return s.trim(); }).filter(Boolean);
+                    if (!w.rules.length) w.rules = ['Personal Flag'];
+                    w.note = noteEd3.value.trim();
+                    w.tokens = engine.tokenize(w.phrase);
+                    labState.editingWatchlistId = '';
+                    engine.invalidateScanCache();
+                    engine.saveAllState();
+                    engine.renderAllTargets(true);
+                    renderLabModal();
+                  }
+                }),
+                el(document, 'button', {
+                  type: 'button',
+                  class: 'tm-lab-btn sm',
+                  text: 'Cancel',
+                  onclick: function () { labState.editingWatchlistId = ''; renderLabModal(); }
+                })
+              ])
+            ]));
+            return;
+          }
           t3Grid.appendChild(el(document, 'div', { class: 'tm-lab-card t3' }, [
             el(document, 'div', { class: 'tm-lab-row' }, [
-              el(document, 'strong', { style: { fontSize: '12px' }, text: rLabel }),
+              el(document, 'strong', { style: { fontSize: '12px' }, text: rLabel3 }),
               el(document, 'div', { style: { display: 'flex', gap: '4px' } }, [
+                el(document, 'button', {
+                  type: 'button',
+                  class: 'tm-lab-btn sm',
+                  text: '✏️ Edit',
+                  onclick: function () { labState.editingWatchlistId = w.id; renderLabModal(); }
+                }),
                 el(document, 'button', {
                   type: 'button',
                   class: 'tm-lab-btn sm primary',

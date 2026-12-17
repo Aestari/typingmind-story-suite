@@ -677,6 +677,10 @@
     renderAllTargets();
   }
 
+  function getActiveAgentKey() {
+    return (state.detectedAgentLabel || '').toLowerCase().trim();
+  }
+
   function isRuleEnabled(rule) {
     return Object.prototype.hasOwnProperty.call(state.ruleStates, rule.id)
       ? state.ruleStates[rule.id] !== false
@@ -1332,6 +1336,13 @@
                   if (ks.indexOf('CHARACTER_') === 0) {
                     var gCh = st.get(k);
                     gCh.onsuccess = function () { if (gCh.result) registerAgentObj(gCh.result); };
+                  } else if (ks.indexOf('DOCUMENT_') === 0 || ks.indexOf('FILE_') === 0 || ks === 'TM_useTrainingData' || ks === 'TM_useDocuments') {
+                    var gDoc = st.get(k);
+                    gDoc.onsuccess = function () {
+                      var dv = gDoc.result;
+                      if (Array.isArray(dv)) dv.forEach(function (di) { registerDocObj(di, ks); });
+                      else if (dv) registerDocObj(dv, ks);
+                    };
                   } else if (ks.indexOf('CHAT_') === 0) {
                     var bare = ks.slice(5);
                     if (bare && urlText.indexOf(bare) !== -1) {
@@ -1403,12 +1414,15 @@
     }
 
     var candidateDbs = ['keyval-store', 'TM_TrainingData', 'tm-training-data', 'typingmind-documents', 'localforage'];
+    function isOwnExtensionDocDb(name) {
+      return !name || name === IDB_DOC_STORE || /^tm_style_linter_docs_/i.test(name);
+    }
     function runDbSequence(dbList) {
       var idx = 0;
       function next() {
         if (idx >= dbList.length) { finalizeInspection(); return; }
         var name = dbList[idx++];
-        if (name === IDB_DOC_STORE) { next(); return; }
+        if (isOwnExtensionDocDb(name)) { next(); return; }
         scanDatabase(name, next);
       }
       next();
@@ -1418,7 +1432,7 @@
       window.indexedDB.databases().then(function (dbs) {
         var names = candidateDbs.slice();
         (dbs || []).forEach(function (d) {
-          if (d && d.name && names.indexOf(d.name) === -1 && d.name !== IDB_DOC_STORE) names.push(d.name);
+          if (d && d.name && names.indexOf(d.name) === -1 && !isOwnExtensionDocDb(d.name)) names.push(d.name);
         });
         runDbSequence(names);
       }).catch(function () { runDbSequence(candidateDbs); });
@@ -2052,8 +2066,11 @@
       }
     });
 
+    var activeAgKey = getActiveAgentKey();
     getAllMonitoredRuleList().forEach(function (rule) {
       if (!isRuleEnabled(rule)) return;
+      /* Per-Agent Tier 1 scoping: if a Tier 1 rule belongs to a specific Agent, only run it for that Agent! */
+      if (getRuleTier(rule) === 1 && rule.agentKey && activeAgKey && rule.agentKey !== activeAgKey) return;
       var rx = getCompiledRegex(rule);
       if (!rx) return;
       try {
@@ -2382,8 +2399,11 @@ function stripExistingPatchFromPromptText(text) {
       if (match) {
         repeatBanner.style.display = 'block';
         var label = (match.entry.rules && match.entry.rules.length) ? match.entry.rules.join(' + ') : match.entry.rule;
-        repeatBanner.innerHTML = '<span class="tm-sl-badge-repeat">🔥 REPEAT OFFENDER (x' + (match.entry.strikes || 1) + ')</span> ' +
-          '<span style="font-size:11px;color:#fca5a5;">' + label + '</span>';
+        var stCount = match.entry.strikes || 1;
+        repeatBanner.innerHTML = (stCount >= 2
+          ? '<span class="tm-sl-badge-repeat">🔥 REPEAT OFFENDER (x' + stCount + ')</span> '
+          : '<span class="tm-sl-tier-3">🟡 Existing Flag</span> ') +
+          '<span style="font-size:11px;color:#fcd34d;">' + label + '</span>';
       } else {
         repeatBanner.style.display = 'none';
       }
@@ -2678,19 +2698,23 @@ function stripExistingPatchFromPromptText(text) {
 
         auditSummary.innerHTML = '';
         if (match) {
+          var stC = match.entry.strikes || 1;
           auditSummary.appendChild(el(document, 'div', {
             style: { marginBottom: '4px' },
-            html: '<span class="tm-sl-badge-repeat">🔥 REPEAT OFFENDER (x' + (match.entry.strikes || 1) + ')</span> <span style="color:#fca5a5;">' + match.reason + '</span>'
+            html: (stC >= 2
+              ? '<span class="tm-sl-badge-repeat">🔥 REPEAT OFFENDER (x' + stC + ')</span> '
+              : '<span class="tm-sl-tier-3">🟡 Existing Flag</span> ') +
+              '<span style="color:#fcd34d;">' + match.reason + '</span>'
           }));
         }
 
         var sourcesChecked = [];
+        if (state.detectedAgentLabel) sourcesChecked.push('Agent: ' + state.detectedAgentLabel);
         if (sysText) sourcesChecked.push('System (' + sysText.length.toLocaleString() + ' chars)');
         if (guideText) sourcesChecked.push('Guidelines (' + guideText.length.toLocaleString() + ' chars)');
-        if (state.sysExtractedRules.length) sourcesChecked.push(state.sysExtractedRules.length + ' Don\'ts');
 
         auditSummary.appendChild(el(document, 'div', {
-          text: 'Auto-matched: ' + autoCats.join(', ') + (sourcesChecked.length ? ' • Checked: ' + sourcesChecked.join(', ') : '')
+          text: 'Suggested category: ' + autoCats.join(', ') + (sourcesChecked.length ? ' • ' + sourcesChecked.join(' • ') : '')
         }));
 
         renderCategoryPills(autoCats);
@@ -2698,7 +2722,7 @@ function stripExistingPatchFromPromptText(text) {
     }
 
     auditPanel.appendChild(auditSummary);
-    auditPanel.appendChild(el(document, 'div', { style: { fontSize: '11px', color: '#a1a1aa' }, text: 'Target Rule / Offence Categories (auto-matched + toggleable):' }));
+    auditPanel.appendChild(el(document, 'div', { style: { fontSize: '11px', color: '#a1a1aa' }, text: 'Craft Categories (click to toggle):' }));
     auditPanel.appendChild(rulePillsWrap);
     auditPanel.appendChild(el(document, 'div', { class: 'tm-sl-pop-row' }, [
       newCatInput,
@@ -2716,6 +2740,7 @@ function stripExistingPatchFromPromptText(text) {
             name: val,
             category: val,
             origin: 'custom',
+            tier: 2,
             enabled: true,
             createdAt: Date.now(),
             guidance: noteInput.value.trim() || ('Avoid ' + val)
@@ -2731,44 +2756,32 @@ function stripExistingPatchFromPromptText(text) {
     auditPanel.appendChild(el(document, 'div', { class: 'tm-sl-pop-row' }, [
       el(document, 'button', {
         type: 'button',
-        class: 'tm-sl-pop-btn emerald',
-        text: '📌 + Violation Ex',
-        onclick: function (e) {
-          e.stopPropagation();
-          if (!currentSelectionText) return;
-          var chosen = Object.keys(selectedCategories).filter(function (k) { return selectedCategories[k]; });
-          if (!chosen.length) chosen = ['Custom Rule'];
-          addViolationExampleToCategories(chosen, currentSelectionText, noteInput.value.trim() || 'Highlight Trainer');
-          noteInput.value = '';
-          hidePopover();
-        }
-      }),
-      el(document, 'button', {
-        type: 'button',
-        class: 'tm-sl-pop-btn audit',
-        title: 'Whitelist this phrasing/context so the linter stops flagging similar acceptable usage',
-        text: '✅ + Non-Ex (Allow)',
-        onclick: function (e) {
-          e.stopPropagation();
-          if (!currentSelectionText) return;
-          var chosen = Object.keys(selectedCategories).filter(function (k) { return selectedCategories[k]; });
-          if (!chosen.length) chosen = getAllCategories();
-          addAllowedNonExampleToCategories(chosen, currentSelectionText, currentSelectionText, noteInput.value.trim() || 'Allowed Non-Example');
-          noteInput.value = '';
-          hidePopover();
-        }
-      }),
-      el(document, 'button', {
-        type: 'button',
         class: 'tm-sl-pop-btn warn',
-        text: 'Save Watchlist',
+        title: 'Log this highlighted text as a Tier 3 Personal Flag (+ example for AI Distillation)',
+        text: '🟡 Save Flag (T3)',
         onclick: function (e) { e.stopPropagation(); commitWatchlistSave(false); }
       }),
       el(document, 'button', {
         type: 'button',
         class: 'tm-sl-pop-btn audit',
-        text: 'Save & Patch',
+        title: 'Save as a Tier 3 Personal Flag AND insert a targeted rewrite patch into the composer',
+        text: '🟡 Save & Patch',
         onclick: function (e) { e.stopPropagation(); commitWatchlistSave(true); }
+      }),
+      el(document, 'button', {
+        type: 'button',
+        class: 'tm-sl-pop-btn emerald',
+        title: 'Whitelist this phrasing/context as an Approved Exception so it is never over-corrected',
+        text: '✅ Mark OK (Exception)',
+        onclick: function (e) {
+          e.stopPropagation();
+          if (!currentSelectionText) return;
+          var chosen = Object.keys(selectedCategories).filter(function (k) { return selectedCategories[k]; });
+          if (!chosen.length) chosen = getAllCategories();
+          addAllowedNonExampleToCategories(chosen, currentSelectionText, currentSelectionText, noteInput.value.trim() || 'Allowed Exception');
+          noteInput.value = '';
+          hidePopover();
+        }
       })
     ]));
 
@@ -4123,6 +4136,7 @@ function stripExistingPatchFromPromptText(text) {
     BUILTIN_RULES: BUILTIN_RULES,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES,
     EDITORIAL_PRINCIPLES: EDITORIAL_PRINCIPLES,
+    getActiveAgentKey: getActiveAgentKey,
     getWatchlistTier: getWatchlistTier,
     getRuleTier: getRuleTier,
     getOffenceTier: getOffenceTier,
