@@ -1,0 +1,5 @@
+# Keep original Gist backups & URL backups strictly local
+originals/
+*.log
+.DS_Store
+Thumbs.db

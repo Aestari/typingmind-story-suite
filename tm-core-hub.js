@@ -18,6 +18,7 @@
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
+  var COMPOSER_DOCK_ID = 'tm-core-composer-dock';
   var PANEL_ID = 'tm-core-hub-panel';
   var TOAST_ID = 'tm-core-hub-toast';
 
@@ -355,22 +356,23 @@
     return (p + q + h) || 'default_thread';
   }
 
-  /* Unified patch-turn recognition shared across Turn Folder, Branch Patcher & DOCX Exporter */
+  /* Unified patch-turn recognition shared across Turn Folder, Branch Patcher & DOCX Exporter.
+     Checks the opening 360 chars (not strictly ^) so timestamps/headers never break detection. */
   function isPatchPromptText(text) {
-    var t = String(text || '').trim();
-    if (!t) return false;
+    var head = String(text || '').trim().slice(0, 360);
+    if (!head) return false;
     return (
-      /^Surgical Line-Patch Request\b/i.test(t) ||
-      /^Fuzzy Context Revision\b/i.test(t) ||
-      /^Revise ONLY (?:this passage|the highlighted target)\b/i.test(t) ||
-      /^Patch this passage\b/i.test(t) ||
-      /^Strict Rewrite \/ Cut:/i.test(t) ||
-      /^Style Auto-Patch Instructions\b/i.test(t) ||
-      /^Style Constraints for Next Continuation\b/i.test(t) ||
-      /^Regarding the passage around\s+/i.test(t) ||
-      /^Replace with:\s*$/im.test(t) ||
-      /^\*{0,2}Target\s*#1\s*:?\*{0,2}/i.test(t) ||
-      /\bTarget\s*#\d+\s*\[Assistant Turn\s*#\d+/i.test(t)
+      /\bSurgical Line-Patch Request\b/i.test(head) ||
+      /\bFuzzy Context Revision\b/i.test(head) ||
+      /\bRevise ONLY (?:this passage|the highlighted target)\b/i.test(head) ||
+      /\bPatch this passage\b/i.test(head) ||
+      /\bStrict Rewrite \/ Cut:/i.test(head) ||
+      /\bStyle Auto-Patch Instructions\b/i.test(head) ||
+      /\bStyle Constraints for Next Continuation\b/i.test(head) ||
+      /\bRegarding the passage around\s+["\u201c]/i.test(head) ||
+      /\bHighlighted target:\s*["\u201c]/i.test(head) ||
+      /(?:^|\n)\s*Replace with:\s*(?:\n|$)/i.test(head) ||
+      /\bTarget\s*#\d+\s*\[Assistant Turn\s*#\d+/i.test(head)
     );
   }
 
@@ -742,15 +744,20 @@
     renderHubPanelIfOpen();
   }
 
-  /* --- Shared Styles & Dock UI --- */
+  /* --- Shared Styles & Dual-Dock UI (Header Dock + Composer Bar Dock) --- */
   var HUB_CSS = [
-    '#' + DOCK_ID + ' { position: fixed; top: 10px; right: 62px; z-index: 9500; display: inline-flex; align-items: center; gap: 5px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }',
-    '@media (max-width: 899px) { #' + DOCK_ID + ' { top: 8px; right: 54px; gap: 4px; } }',
-    '.tm-hub-pill-btn { height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.16); background: rgba(24,24,27,0.92); color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; backdrop-filter: blur(6px); transition: background-color 0.14s, border-color 0.14s; white-space: nowrap; }',
+    '#' + DOCK_ID + ' { display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }',
+    '#' + DOCK_ID + '.tm-dock-fixed { position: fixed; top: 10px; right: 165px; z-index: 9500; margin-right: 0; }',
+    '@media (max-width: 899px) { #' + DOCK_ID + '.tm-dock-fixed { top: 8px; right: 112px; gap: 4px; } }',
+    '#' + COMPOSER_DOCK_ID + ' { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; flex-shrink: 0; flex-wrap: wrap; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }',
+    '#' + COMPOSER_DOCK_ID + '.tm-dock-fixed { position: fixed; bottom: 72px; right: 18px; z-index: 9400; margin-right: 0; }',
+    '.tm-hub-pill-btn { height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.16); background: rgba(24,24,27,0.92); color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; backdrop-filter: blur(6px); transition: background-color 0.14s, border-color 0.14s; white-space: nowrap; }',
     '.tm-hub-pill-btn:hover { background: #27272a; border-color: rgba(255,255,255,0.32); }',
     '.tm-hub-pill-btn.active { background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.6); color: #7dd3fc; }',
     '.tm-hub-pill-btn.sky { border-color: rgba(56,189,248,0.38); color: #7dd3fc; }',
     '.tm-hub-pill-btn.emerald { border-color: rgba(52,211,153,0.42); color: #6ee7b7; }',
+    '.tm-hub-pill-btn.warn { border-color: rgba(248,113,113,0.45); color: #fca5a5; }',
+    '.tm-hub-pill-btn.icon-only { width: 32px; padding: 0; }',
     '#' + PANEL_ID + ' { position: fixed; top: 48px; right: 16px; width: 370px; max-width: calc(100vw - 24px); max-height: calc(100vh - 70px); overflow-y: auto; z-index: 10020; background: #141418; border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,0.78); color: #f4f4f5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; display: none; flex-direction: column; }',
     '#' + PANEL_ID + '.open { display: flex; }',
     '.tm-hub-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03); }',
@@ -787,8 +794,31 @@
     document.head.appendChild(s);
   }
 
-  /* Dock container where Hub & modules place clean, non-overlapping buttons */
+  /* Top-right Header Dock (ONLY .docx + 🧩 Hub — mounted cleanly to the left of Chapters/Minimap so it never overlaps TypingMind icons) */
   var dockButtons = {};
+  var composerButtons = {};
+
+  function mountHeaderDockPosition(dock) {
+    if (!dock || !document.body) return;
+    var anchor =
+      document.getElementById('tm-ext-chapters-desktop-btn') ||
+      document.querySelector('[data-element-id="chat-space-beginning-part"] button[data-element-id="minimap-button"]') ||
+      document.querySelector('button[data-element-id="minimap-button"]') ||
+      document.querySelector('button[data-element-id="chat-header-more-button"]');
+
+    if (anchor && anchor.parentElement) {
+      dock.classList.remove('tm-dock-fixed');
+      if (dock.parentElement !== anchor.parentElement || dock.nextSibling !== anchor) {
+        anchor.parentElement.insertBefore(dock, anchor);
+      }
+      return;
+    }
+    dock.classList.add('tm-dock-fixed');
+    if (dock.parentElement !== document.body) {
+      document.body.appendChild(dock);
+    }
+  }
+
   function ensureDock() {
     if (!document.body) return null;
     ensureHubStyle();
@@ -797,8 +827,9 @@
       dock = document.createElement('div');
       dock.id = DOCK_ID;
       markUI(dock);
-      document.body.appendChild(dock);
     }
+    mountHeaderDockPosition(dock);
+
     if (!document.getElementById('tm-hub-toggle-btn')) {
       var hubBtn = document.createElement('button');
       hubBtn.id = 'tm-hub-toggle-btn';
@@ -815,9 +846,58 @@
     return dock;
   }
 
-  function registerDockButton(id, opts) {
-    var dock = ensureDock();
-    if (!dock) return null;
+  /* Bottom Composer Dock (Note This, Eye/Highlights, Linter, Side Dock — mounted directly to the left of "+ New chat") */
+  function findComposerNewChatButton() {
+    var explicit = document.querySelector('button[data-element-id="new-chat-button-in-chat-space"], button[data-element-id="new-chat-button"]');
+    if (explicit && explicit.offsetParent !== null) {
+      var r0 = explicit.getBoundingClientRect();
+      if (r0.top > 60) return explicit;
+    }
+    var endPart = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
+    var scope = endPart || document;
+    var btns = scope.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].closest('[data-tm-ui="1"]')) continue;
+      var txt = (btns[i].textContent || '').trim();
+      if (txt === 'New chat' || txt === '+ New chat') {
+        var r = btns[i].getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.top > 60) return btns[i];
+      }
+    }
+    return null;
+  }
+
+  function mountComposerDockPosition(cDock) {
+    if (!cDock || !document.body) return;
+    var nc = findComposerNewChatButton();
+    if (nc && nc.parentElement) {
+      cDock.classList.remove('tm-dock-fixed');
+      if (cDock.parentElement !== nc.parentElement || cDock.nextSibling !== nc) {
+        nc.parentElement.insertBefore(cDock, nc);
+      }
+      return;
+    }
+    cDock.classList.add('tm-dock-fixed');
+    if (cDock.parentElement !== document.body) {
+      document.body.appendChild(cDock);
+    }
+  }
+
+  function ensureComposerDock() {
+    if (!document.body) return null;
+    ensureHubStyle();
+    var cDock = document.getElementById(COMPOSER_DOCK_ID);
+    if (!cDock) {
+      cDock = document.createElement('div');
+      cDock.id = COMPOSER_DOCK_ID;
+      markUI(cDock);
+    }
+    mountComposerDockPosition(cDock);
+    return cDock;
+  }
+
+  function insertOrderedButtonInto(container, id, opts, beforeNode, mapObj) {
+    if (!container) return null;
     var existing = document.getElementById(id);
     if (existing) existing.remove();
 
@@ -825,7 +905,8 @@
     btn.id = id;
     btn.type = 'button';
     btn.className = 'tm-hub-pill-btn' + (opts.variant ? (' ' + opts.variant) : '');
-    btn.textContent = opts.label || '';
+    if (opts.html) btn.innerHTML = opts.html;
+    else btn.textContent = opts.label || '';
     if (opts.title) btn.title = opts.title;
     btn.dataset.order = String(opts.order || 50);
     if (opts.onClick) {
@@ -834,32 +915,53 @@
         opts.onClick(e, btn);
       });
     }
+    if (opts.onMouseDown) {
+      btn.addEventListener('mousedown', opts.onMouseDown);
+    }
+    if (opts.onTouchStart) {
+      btn.addEventListener('touchstart', opts.onTouchStart);
+    }
     markUI(btn);
-    dockButtons[id] = btn;
+    mapObj[id] = btn;
 
-    /* Insert before Hub toggle button, sorted by order */
-    var hubBtn = document.getElementById('tm-hub-toggle-btn');
     var inserted = false;
-    var children = Array.from(dock.children);
+    var children = Array.from(container.children);
     for (var i = 0; i < children.length; i++) {
       var c = children[i];
-      if (c === hubBtn) break;
+      if (beforeNode && c === beforeNode) break;
       if (parseInt(c.dataset.order || '50', 10) > parseInt(btn.dataset.order, 10)) {
-        dock.insertBefore(btn, c);
+        container.insertBefore(btn, c);
         inserted = true;
         break;
       }
     }
     if (!inserted) {
-      dock.insertBefore(btn, hubBtn || null);
+      container.insertBefore(btn, beforeNode || null);
     }
     return btn;
+  }
+
+  function registerDockButton(id, opts) {
+    var dock = ensureDock();
+    var hubBtn = document.getElementById('tm-hub-toggle-btn');
+    return insertOrderedButtonInto(dock, id, opts, hubBtn, dockButtons);
   }
 
   function removeDockButton(id) {
     var el = document.getElementById(id);
     if (el && el.parentNode) el.parentNode.removeChild(el);
     delete dockButtons[id];
+  }
+
+  function registerComposerButton(id, opts) {
+    var cDock = ensureComposerDock();
+    return insertOrderedButtonInto(cDock, id, opts, null, composerButtons);
+  }
+
+  function removeComposerButton(id) {
+    var el = document.getElementById(id);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    delete composerButtons[id];
   }
 
   /* Lazy-load trigger for Word (.docx) Exporter (88 KB only downloads when clicked!) */
@@ -982,6 +1084,40 @@
     });
     presetSec.appendChild(pWrap);
     body.appendChild(presetSec);
+
+    /* Quick Read Mode Switch (tucked cleanly inside Hub instead of cluttering top bar) */
+    var readRow = document.createElement('div');
+    readRow.className = 'tm-hub-row';
+    readRow.style.borderColor = 'rgba(52,211,153,0.28)';
+    var readInfo = document.createElement('div');
+    readInfo.className = 'tm-hub-row-info';
+    readInfo.innerHTML =
+      '<div class="tm-hub-row-title"><span>📖 Read Mode (Auto-Fold Patches)</span></div>' +
+      '<div class="tm-hub-row-desc">Automatically collapses inline patch prompts & replies so your story reads cleanly</div>';
+    var readSw = document.createElement('label');
+    readSw.className = 'tm-hub-switch';
+    var readCb = document.createElement('input');
+    readCb.type = 'checkbox';
+    readCb.checked = (window.TMTurnFolder && typeof window.TMTurnFolder.isReadMode === 'function')
+      ? window.TMTurnFolder.isReadMode()
+      : (localStorage.getItem('tm_turn_read_mode_v2') === '1');
+    readCb.onchange = function () {
+      if (readCb.checked && !isEnabled('turnFolder')) {
+        setFeatureEnabled('turnFolder', true);
+      }
+      localStorage.setItem('tm_turn_read_mode_v2', readCb.checked ? '1' : '0');
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
+        window.TMTurnFolder.setReadMode(readCb.checked);
+      }
+      renderHubPanel();
+    };
+    var readSl = document.createElement('span');
+    readSl.className = 'tm-hub-slider';
+    readSw.appendChild(readCb);
+    readSw.appendChild(readSl);
+    readRow.appendChild(readInfo);
+    readRow.appendChild(readSw);
+    body.appendChild(readRow);
 
     /* Individual Module Switches */
     var modSec = document.createElement('div');
@@ -1155,6 +1291,9 @@
     releaseRightPane: releaseRightPane,
     registerDockButton: registerDockButton,
     removeDockButton: removeDockButton,
+    registerComposerButton: registerComposerButton,
+    removeComposerButton: removeComposerButton,
+    ensureComposerDock: ensureComposerDock,
     showToast: showToast,
     toggleHub: toggleHubPanel,
     /* Helper for Style Linter to lazy-load Style Studio when drawer opens */
@@ -1188,11 +1327,12 @@
     });
   }
 
-  /* Keep dock alive if TypingMind re-renders body */
+  /* Keep both docks cleanly anchored if TypingMind re-renders header or composer */
   onDomChange('tm-core-dock', function () {
     ensureDock();
+    if (Object.keys(composerButtons).length > 0) ensureComposerDock();
     syncLazyDocxButton();
-  }, { debounce: 400, pauseDuringStream: true });
+  }, { debounce: 350, pauseDuringStream: true });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bootEnabledModules);

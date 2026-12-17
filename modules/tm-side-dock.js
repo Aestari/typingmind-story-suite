@@ -356,15 +356,16 @@
   function syncDockButton() {
     if (!Core) return;
     if (!moduleEnabled || window.innerWidth < MIN_VIEWPORT_WIDTH) {
-      Core.removeDockButton(DOCK_BTN_ID);
+      Core.removeComposerButton(DOCK_BTN_ID);
       return;
     }
     var btn = document.getElementById(DOCK_BTN_ID);
     if (!btn) {
-      btn = Core.registerDockButton(DOCK_BTN_ID, {
-        label: '◫ Dock',
+      btn = Core.registerComposerButton(DOCK_BTN_ID, {
+        html: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="14" y1="3" x2="14" y2="21"/></svg>',
         title: 'Toggle Side Writer Dock (split-screen drafting)',
-        order: 40,
+        variant: 'icon-only',
+        order: 80,
         onClick: function () {
           isSideMode = !isSideMode;
           localStorage.setItem(SIDE_MODE_KEY, isSideMode ? '1' : '0');

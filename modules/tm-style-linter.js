@@ -721,7 +721,7 @@
   /* --- Shared Stylesheet (Wider Drag-Resizable Desktop Popup + Mobile Half-Screen Sheet) --- */
   var sharedCSS = [
     '#' + TOOLBAR_BTN_ID + ', #' + MOBILE_NOTE_BTN_ID + ', #' + MOBILE_PEEK_BTN_ID + ' { position: fixed; height: 32px; padding: 0 8px; border-radius: 8px; background: #18181b; border: 1px solid rgba(255,255,255,0.22); color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; z-index: 60; box-shadow: 0 2px 8px rgba(0,0,0,0.45); transition: background-color 0.15s, border-color 0.15s; white-space: nowrap; }',
-    '#tm-core-hub-dock #' + TOOLBAR_BTN_ID + ' { position: static !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; height: 30px; box-shadow: none; }',
+    '#tm-core-composer-dock #' + TOOLBAR_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_NOTE_BTN_ID + ', #tm-core-composer-dock #' + MOBILE_PEEK_BTN_ID + ' { position: static !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; height: 30px; box-shadow: none; }',
     '#' + TOOLBAR_BTN_ID + ':hover { background: #27272a; border-color: rgba(255,255,255,0.35); }',
     '#' + MOBILE_NOTE_BTN_ID + ' { border-color: rgba(248, 113, 113, 0.55); color: #fca5a5; display: none; }',
     '#' + MOBILE_NOTE_BTN_ID + ':hover, #' + MOBILE_NOTE_BTN_ID + ':active { background: rgba(239, 68, 68, 0.26); }',
@@ -3426,55 +3426,36 @@ function stripExistingPatchFromPromptText(text) {
   function ensureToolbarAndDrawer() {
     if (!document.body) return false;
 
-    if (!document.getElementById(MOBILE_NOTE_BTN_ID)) {
-      var triggerMobileNote = function (e) {
-        if (e && e.cancelable) e.preventDefault();
-        if (e) e.stopPropagation();
-        var sel = window.getSelection ? window.getSelection() : null;
-        var text = sel ? sel.toString().trim() : '';
-        if (!text || text.length < 3) {
-          alert('Highlight any phrase in an AI message first, then tap "🚫" to quote, patch, cut, branch, or audit it.');
-          return;
-        }
-        var anchorNode = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0).commonAncestorContainer : null;
-        openAuditPopoverForText(text, null, false, anchorNode);
-      };
+    var triggerMobileNote = function (e) {
+      if (e && e.cancelable) e.preventDefault();
+      if (e) e.stopPropagation();
+      var sel = window.getSelection ? window.getSelection() : null;
+      var text = sel ? sel.toString().trim() : '';
+      if (!text || text.length < 3) {
+        alert('Highlight any phrase in an AI message first, then tap "🚫" to quote, patch, cut, branch, or audit it.');
+        return;
+      }
+      var anchorNode = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0).commonAncestorContainer : null;
+      openAuditPopoverForText(text, null, false, anchorNode);
+    };
 
-      document.body.appendChild(el(document, 'button', {
-        id: MOBILE_NOTE_BTN_ID,
-        type: 'button',
-        title: 'Quote, patch, cut, branch, or audit highlighted text on mobile',
-        text: '🚫',
-        onmousedown: triggerMobileNote,
-        ontouchstart: triggerMobileNote
-      }));
-    }
-
-    if (!document.getElementById(MOBILE_PEEK_BTN_ID)) {
-      document.body.appendChild(el(document, 'button', {
-        id: MOBILE_PEEK_BTN_ID,
-        type: 'button',
-        title: 'Toggle inline offence highlights in thread without opening the menu',
-        text: '👁️',
-        onclick: function (e) {
-          e.stopPropagation();
-          isPeekHighlightsActive = !isPeekHighlightsActive;
-          var pBtn = document.getElementById(MOBILE_PEEK_BTN_ID);
-          if (pBtn) pBtn.classList.toggle('active', isPeekHighlightsActive);
-          if (isPeekHighlightsActive) {
-            loadLargeDocsFromIDB(function () {
-              var found = getCachedThreadScan(true);
-              syncPersistentOffenceHighlights(found, true);
-            });
-          } else {
-            var dw = document.getElementById(DRAWER_ID);
-            if (!dw || !dw.classList.contains('open')) {
-              clearAllPersistentThreadHighlights();
-            }
-          }
+    var triggerPeek = function (e) {
+      if (e) e.stopPropagation();
+      isPeekHighlightsActive = !isPeekHighlightsActive;
+      var pBtn = document.getElementById(MOBILE_PEEK_BTN_ID);
+      if (pBtn) pBtn.classList.toggle('active', isPeekHighlightsActive);
+      if (isPeekHighlightsActive) {
+        loadLargeDocsFromIDB(function () {
+          var found = getCachedThreadScan(true);
+          syncPersistentOffenceHighlights(found, true);
+        });
+      } else {
+        var dw = document.getElementById(DRAWER_ID);
+        if (!dw || !dw.classList.contains('open')) {
+          clearAllPersistentThreadHighlights();
         }
-      }));
-    }
+      }
+    };
 
     function toggleLinterDrawer(e) {
       if (e) e.stopPropagation();
@@ -3498,25 +3479,70 @@ function stripExistingPatchFromPromptText(text) {
       }
     }
 
-    if (window.TMCore && typeof window.TMCore.registerDockButton === 'function') {
+    if (window.TMCore && typeof window.TMCore.registerComposerButton === 'function') {
+      /* Mount all Style Linter controls natively on the bottom composer bar, directly left of "+ New chat" */
+      if (isMobileOrTouch()) {
+        if (!document.getElementById(MOBILE_NOTE_BTN_ID)) {
+          window.TMCore.registerComposerButton(MOBILE_NOTE_BTN_ID, {
+            label: window.innerWidth < 960 ? '🚫' : '🚫 Note This',
+            title: 'Quote, patch, cut, branch, or audit highlighted text',
+            variant: 'warn',
+            order: 10,
+            onMouseDown: triggerMobileNote,
+            onTouchStart: triggerMobileNote
+          });
+        }
+        if (!document.getElementById(MOBILE_PEEK_BTN_ID)) {
+          window.TMCore.registerComposerButton(MOBILE_PEEK_BTN_ID, {
+            label: '👁️',
+            title: 'Toggle inline offence highlights in thread without opening the menu',
+            variant: 'icon-only',
+            order: 20,
+            onClick: triggerPeek
+          });
+        }
+      }
       if (!document.getElementById(TOOLBAR_BTN_ID)) {
-        window.TMCore.registerDockButton(TOOLBAR_BTN_ID, {
+        window.TMCore.registerComposerButton(TOOLBAR_BTN_ID, {
           label: '🧹 Linter',
           title: 'Open Style Linter & Auto-Patcher',
-          order: 50,
+          order: 30,
           onClick: toggleLinterDrawer
         });
         updateToolbarBadgeTextOnly(document.getElementById(TOOLBAR_BTN_ID));
       }
-    } else if (!document.getElementById(TOOLBAR_BTN_ID)) {
-      document.body.appendChild(el(document, 'button', {
-        id: TOOLBAR_BTN_ID,
-        'data-tm-ui': '1',
-        type: 'button',
-        title: 'Open Style Linter & Auto-Patcher',
-        onclick: toggleLinterDrawer
-      }));
-      updateToolbarBadge();
+    } else {
+      if (!document.getElementById(MOBILE_NOTE_BTN_ID)) {
+        document.body.appendChild(el(document, 'button', {
+          id: MOBILE_NOTE_BTN_ID,
+          'data-tm-ui': '1',
+          type: 'button',
+          title: 'Quote, patch, cut, branch, or audit highlighted text on mobile',
+          text: '🚫',
+          onmousedown: triggerMobileNote,
+          ontouchstart: triggerMobileNote
+        }));
+      }
+      if (!document.getElementById(MOBILE_PEEK_BTN_ID)) {
+        document.body.appendChild(el(document, 'button', {
+          id: MOBILE_PEEK_BTN_ID,
+          'data-tm-ui': '1',
+          type: 'button',
+          title: 'Toggle inline offence highlights in thread without opening the menu',
+          text: '👁️',
+          onclick: triggerPeek
+        }));
+      }
+      if (!document.getElementById(TOOLBAR_BTN_ID)) {
+        document.body.appendChild(el(document, 'button', {
+          id: TOOLBAR_BTN_ID,
+          'data-tm-ui': '1',
+          type: 'button',
+          title: 'Open Style Linter & Auto-Patcher',
+          onclick: toggleLinterDrawer
+        }));
+        updateToolbarBadge();
+      }
     }
 
     if (!document.getElementById(DRAWER_ID)) {
@@ -3526,16 +3552,6 @@ function stripExistingPatchFromPromptText(text) {
 
     if (!window.TMCore) {
       schedulePositionToolbar(20);
-    } else {
-      var nb = document.getElementById(MOBILE_NOTE_BTN_ID);
-      var pb = document.getElementById(MOBILE_PEEK_BTN_ID);
-      if (nb) nb.setAttribute('data-tm-ui', '1');
-      if (pb) pb.setAttribute('data-tm-ui', '1');
-      if (isMobileOrTouch()) schedulePositionToolbar(60);
-      else {
-        if (nb) nb.style.display = 'none';
-        if (pb) pb.style.display = 'none';
-      }
     }
     return true;
   }
@@ -3659,7 +3675,7 @@ function stripExistingPatchFromPromptText(text) {
   window.addEventListener('resize', function () {
     boot();
     applyDrawerLayout();
-    if (!window.TMCore || isMobileOrTouch()) schedulePositionToolbar(80);
+    if (!window.TMCore) schedulePositionToolbar(80);
   });
 
   document.addEventListener('mouseup', function (e) {
@@ -3668,7 +3684,7 @@ function stripExistingPatchFromPromptText(text) {
   }, true);
 
   document.addEventListener('touchend', function () {
-    if (isMobileOrTouch()) {
+    if (!window.TMCore && isMobileOrTouch()) {
       boot();
       schedulePositionToolbar(120);
     }

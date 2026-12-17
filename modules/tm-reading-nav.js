@@ -614,7 +614,6 @@
     var OVERRIDES_KEY = 'tm_turn_fold_overrides_v2';
     var READ_MODE_KEY = 'tm_turn_read_mode_v2';
     var STYLE_ID = 'tm-ext-turnfolder-style';
-    var READ_BTN_ID = 'tm-hub-readmode-btn';
 
     function loadJSON(key, fallback) {
       try {
@@ -673,28 +672,8 @@
     }
 
     function syncReadModeDockButton() {
-      if (!Core) return;
-      if (!active) {
-        Core.removeDockButton(READ_BTN_ID);
-        return;
-      }
-      var btn = document.getElementById(READ_BTN_ID);
-      if (!btn) {
-        btn = Core.registerDockButton(READ_BTN_ID, {
-          label: isReadMode ? '📖 Read: ON' : '📖 Read',
-          title: 'Toggle Read Mode (auto-folds inline patch turns so your story reads cleanly)',
-          variant: isReadMode ? 'emerald' : '',
-          order: 30,
-          onClick: function () {
-            setReadMode(!isReadMode);
-          }
-        });
-      }
-      if (btn) {
-        btn.textContent = isReadMode ? '📖 Read: ON' : '📖 Read';
-        btn.classList.toggle('active', isReadMode);
-        btn.classList.toggle('emerald', isReadMode);
-      }
+      /* Read Mode toggle now lives cleanly inside the 🧩 Hub menu (no extra top-bar button) */
+      if (Core) Core.removeDockButton('tm-hub-readmode-btn');
     }
 
     function setTurnFoldVisualState(container, strip, folded) {
@@ -718,7 +697,7 @@
       return isReadMode && isPatch;
     }
 
-    function renderTurnFolders() {
+    function renderTurnFolders(forceRecheck) {
       if (!active || isRendering) return;
       isRendering = true;
       try {
@@ -747,17 +726,30 @@
           var turnKey = item.el.dataset.tmTfKey;
           var isPatch = item.el.dataset.tmTfPatch === '1';
 
-          /* Fast path: only extract text & build strip once per message element */
-          if (!existingStrip || !turnKey) {
+          /* Re-evaluate patch status on first render, when forced (e.g. Read Mode toggled), or when preceding prompt was a patch */
+          if (!existingStrip || !turnKey || forceRecheck || (item.role === 'ai' && prevWasPatchPrompt && !isPatch)) {
             var txt = getCleanText(item.el);
             if (!txt) return;
 
             isPatch = item.role === 'user' ? isPatchText(txt) : (isPatchText(txt) || prevWasPatchPrompt);
-            turnKey = item.role + ':' + seq + ':' + txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
-            item.el.dataset.tmTfKey = turnKey;
+            if (!turnKey) {
+              turnKey = item.role + ':' + seq + ':' + txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
+              item.el.dataset.tmTfKey = turnKey;
+            }
             item.el.dataset.tmTfPatch = isPatch ? '1' : '0';
 
-            if (!existingStrip) {
+            if (existingStrip) {
+              existingStrip.classList.toggle('is-patch-turn', isPatch);
+              var leftInfo = existingStrip.querySelector('.tm-tf-left-info');
+              if (isPatch && leftInfo && !leftInfo.querySelector('.tm-tf-badge-patch')) {
+                var pBadge = document.createElement('span');
+                pBadge.className = 'tm-tf-badge-patch';
+                pBadge.textContent = '🩹 Inline Patch';
+                var roleB = leftInfo.querySelector('.tm-tf-badge-role');
+                if (roleB && roleB.nextSibling) leftInfo.insertBefore(pBadge, roleB.nextSibling);
+                else leftInfo.appendChild(pBadge);
+              }
+            } else {
               var strip = document.createElement('div');
               strip.className = 'tm-tf-header-strip' + (isPatch ? ' is-patch-turn' : '');
               markUI(strip);
@@ -786,28 +778,30 @@
               btn.type = 'button';
               btn.className = 'tm-tf-toggle-btn';
 
-              (function (capturedEl, capturedKey, capturedPatch) {
+              (function (capturedEl, capturedKey) {
                 btn.addEventListener('click', function (e) {
                   e.preventDefault();
                   e.stopPropagation();
                   e.stopImmediatePropagation();
                   var ov = getChatOverrides();
-                  ov[capturedKey] = !isTurnFolded(capturedKey, capturedPatch, ov);
+                  var nowPatch = capturedEl.dataset.tmTfPatch === '1';
+                  ov[capturedKey] = !isTurnFolded(capturedKey, nowPatch, ov);
                   persistOverrides();
-                  renderTurnFolders();
+                  renderTurnFolders(false);
                 });
                 strip.addEventListener('click', function (e) {
                   if (e.target && e.target.closest && e.target.closest('.tm-tf-toggle-btn')) return;
                   var ov = getChatOverrides();
-                  if (isTurnFolded(capturedKey, capturedPatch, ov)) {
+                  var nowPatch = capturedEl.dataset.tmTfPatch === '1';
+                  if (isTurnFolded(capturedKey, nowPatch, ov)) {
                     e.preventDefault();
                     e.stopPropagation();
                     ov[capturedKey] = false;
                     persistOverrides();
-                    renderTurnFolders();
+                    renderTurnFolders(false);
                   }
                 });
-              })(item.el, turnKey, isPatch);
+              })(item.el, turnKey);
 
               strip.appendChild(leftGroup);
               strip.appendChild(btn);
@@ -834,7 +828,6 @@
       document.querySelectorAll('.tm-tf-header-strip').forEach(function (s) {
         s.remove();
       });
-      if (Core) Core.removeDockButton(READ_BTN_ID);
     }
 
     function setReadMode(enabled) {
@@ -842,9 +835,16 @@
       localStorage.setItem(READ_MODE_KEY, isReadMode ? '1' : '0');
       overridesByChat[getChatKey()] = {};
       persistOverrides();
-      syncReadModeDockButton();
-      renderTurnFolders();
-      if (Core) Core.showToast(isReadMode ? '📖 Read Mode ON — patch turns auto-folded' : '📖 Read Mode OFF', 2200);
+      renderTurnFolders(true);
+      if (Core) {
+        var foldedNow = document.querySelectorAll('.tm-tf-header-strip.is-folded').length;
+        Core.showToast(
+          isReadMode
+            ? ('📖 Read Mode ON — folded ' + foldedNow + ' patch turn(s)')
+            : '📖 Read Mode OFF',
+          2400
+        );
+      }
     }
 
     window.TMTurnFolder = {
