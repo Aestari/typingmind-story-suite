@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.3';
+  var VERSION = '2.2.4';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1498,6 +1498,22 @@
     expRow.appendChild(expSw);
     details.appendChild(expRow);
 
+    var inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'tm-hub-preset-btn';
+    inspectBtn.style.cssText = 'width:100%;margin-top:4px;border-color:rgba(56,189,248,0.45);color:#7dd3fc;';
+    inspectBtn.title = 'Read-only diagnostic: copies TypingMind internal field names & layout pixel offsets (zero story text included)';
+    inspectBtn.textContent = '🔍 Inspect Storage & Layout (Read-Only)';
+    inspectBtn.onclick = function () {
+      panel.classList.remove('open');
+      var hb = document.getElementById('tm-hub-toggle-btn');
+      if (hb) hb.classList.remove('active');
+      if (window.TMCore && typeof window.TMCore.inspectStorageAndLayout === 'function') {
+        window.TMCore.inspectStorageAndLayout();
+      }
+    };
+    details.appendChild(inspectBtn);
+
     if (localStorage.getItem('tm_pc_last_delete_backup_v1')) {
       var undoDelBtn = document.createElement('button');
       undoDelBtn.type = 'button';
@@ -1729,7 +1745,7 @@
         'body.tm-split-child-pane [data-element-id="sidebar"],',
         'body.tm-split-child-pane [data-element-id="sidebar-container"],',
         'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }',
-        'html body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 8px !important; padding-right: 48px !important; box-sizing: border-box !important; }',
+        'html body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 16px !important; padding-right: 16px !important; box-sizing: border-box !important; }',
         'html body.tm-split-child-pane [data-element-id="chat-space-wrapper"] { width: 100% !important; max-width: 100% !important; }'
       ].join('\n');
       markUI(cs);
@@ -1935,6 +1951,20 @@
         }
       }).catch(function (err) {
         showToast('Could not load Page Delete helper: ' + err.message, 3500);
+      });
+    },
+    inspectStorageAndLayout: function () {
+      if (window.TMPageCompare && typeof window.TMPageCompare.inspectStorageAndLayout === 'function') {
+        window.TMPageCompare.inspectStorageAndLayout();
+        return;
+      }
+      showToast('⏳ Loading Read-Only Inspector...', 1800);
+      loadBundle('pageCompare').then(function () {
+        if (window.TMPageCompare && typeof window.TMPageCompare.inspectStorageAndLayout === 'function') {
+          window.TMPageCompare.inspectStorageAndLayout();
+        }
+      }).catch(function (err) {
+        showToast('Could not load Inspector: ' + err.message, 3500);
       });
     }
   };

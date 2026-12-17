@@ -115,8 +115,8 @@
     '  box-sizing: border-box !important;',
     '}',
     'html body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] {',
-    '  padding-left: 8px !important;',
-    '  padding-right: 48px !important;',
+    '  padding-left: 16px !important;',
+    '  padding-right: 16px !important;',
     '  box-sizing: border-box !important;',
     '}',
     '#' + TOPBAR_ID + ' {',
@@ -1151,10 +1151,350 @@
     };
   }
 
+  /* =====================================================================
+     PART 3: READ-ONLY STORAGE & LAYOUT INSPECTOR (ZERO STORY TEXT)
+     ===================================================================== */
+  function describeValueShape(v, depth) {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    var t = typeof v;
+    if (t === 'string') return 'str(' + v.length + ')';
+    if (t === 'number') return 'num';
+    if (t === 'boolean') return 'bool:' + v;
+    if (Array.isArray(v)) {
+      if (depth >= 2 || v.length === 0) return 'Array(' + v.length + ')';
+      var sample = v[0];
+      if (sample && typeof sample === 'object' && !Array.isArray(sample)) {
+        var keyUnion = {};
+        var lim = Math.min(v.length, 6);
+        for (var i = 0; i < lim; i++) {
+          if (v[i] && typeof v[i] === 'object') {
+            Object.keys(v[i]).forEach(function (k) {
+              if (!keyUnion[k]) keyUnion[k] = describeValueShape(v[i][k], depth + 1);
+            });
+          }
+        }
+        return { _type: 'Array(' + v.length + ')', itemShape: keyUnion };
+      }
+      return 'Array(' + v.length + ':' + typeof sample + ')';
+    }
+    if (t === 'object') {
+      var ks = Object.keys(v);
+      if (depth >= 2) return 'Obj(' + ks.length + ' keys)';
+      var sub = {};
+      ks.slice(0, 25).forEach(function (k) {
+        if (k === 'role' && typeof v[k] === 'string') sub[k] = 'role:' + v[k];
+        else sub[k] = describeValueShape(v[k], depth + 1);
+      });
+      if (ks.length > 25) sub._moreKeys = ks.length - 25;
+      return sub;
+    }
+    return t;
+  }
+
+  function inspectDocLayout(doc, label) {
+    if (!doc || !doc.body) return { label: label, error: 'no document' };
+    var win = doc.defaultView || window;
+    var out = {
+      label: label,
+      winW: win.innerWidth,
+      winH: win.innerHeight,
+      leftSideElements: [],
+      userMsgChain: [],
+      aiRespChain: []
+    };
+
+    try {
+      var allEls = doc.querySelectorAll('[data-element-id], aside, nav');
+      for (var i = 0; i < allEls.length; i++) {
+        var el = allEls[i];
+        var did = el.getAttribute('data-element-id') || '';
+        var r = el.getBoundingClientRect();
+        var cs = win.getComputedStyle(el);
+        var isLeftBar = (r.width >= 30 && r.width <= 420 && r.height >= 240 && r.left <= 340);
+        var isNamedSide = /side|nav|bar|workspace|menu|chat-space|chat-messages/i.test(did);
+        if (isLeftBar || isNamedSide) {
+          out.leftSideElements.push({
+            tag: el.tagName,
+            did: did || null,
+            l: Math.round(r.left),
+            r: Math.round(r.right),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+            disp: cs.display,
+            pos: cs.position,
+            padL: cs.paddingLeft,
+            padR: cs.paddingRight,
+            marL: cs.marginLeft,
+            cls: String(el.className || '').slice(0, 100)
+          });
+          if (out.leftSideElements.length >= 24) break;
+        }
+      }
+    } catch (e) {}
+
+    function traceChain(startEl) {
+      var chain = [];
+      var cur = startEl;
+      var steps = 0;
+      while (cur && cur !== doc.documentElement && steps < 10) {
+        var r = cur.getBoundingClientRect();
+        var cs = win.getComputedStyle(cur);
+        chain.push({
+          tag: cur.tagName,
+          did: cur.getAttribute('data-element-id') || null,
+          l: Math.round(r.left),
+          r: Math.round(r.right),
+          w: Math.round(r.width),
+          padL: cs.paddingLeft,
+          padR: cs.paddingRight,
+          marL: cs.marginLeft,
+          marR: cs.marginRight,
+          maxW: cs.maxWidth,
+          cls: String(cur.className || '').slice(0, 100)
+        });
+        cur = cur.parentElement;
+        steps++;
+      }
+      return chain;
+    }
+
+    var uEl = doc.querySelector('[data-element-id="user-message"]');
+    var aEl = doc.querySelector('[data-element-id="ai-response"]');
+    if (uEl) out.userMsgChain = traceChain(uEl);
+    if (aEl) out.aiRespChain = traceChain(aEl);
+    return out;
+  }
+
+  function showInspectorModal(reportText) {
+    var existing = document.getElementById('tm-inspector-modal');
+    if (existing) existing.remove();
+
+    var bg = document.createElement('div');
+    bg.id = 'tm-inspector-modal';
+    bg.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,0.72);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;';
+    if (Core) Core.markUI(bg);
+
+    var box = document.createElement('div');
+    box.style.cssText = 'width:min(760px,96vw);max-height:86vh;background:#18181b;border:1px solid rgba(56,189,248,0.5);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;color:#f4f4f5;box-shadow:0 20px 50px rgba(0,0,0,0.8);';
+
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:12px 14px;background:#111114;border-bottom:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    head.innerHTML = '<div><strong style="font-size:13px;">🔍 Storage &amp; Layout Report (Read-Only • Zero Story Text)</strong><div style="font-size:11px;color:#a1a1aa;">Click Copy Report and paste it in chat so we can fix Delete Page, Sidebars, and Centering precisely.</div></div>';
+
+    var btnGrp = document.createElement('div');
+    btnGrp.style.cssText = 'display:flex;gap:6px;flex-shrink:0;';
+
+    var copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:1px solid rgba(56,189,248,0.6);background:rgba(56,189,248,0.22);color:#bae6fd;font-size:12px;font-weight:600;cursor:pointer;';
+    copyBtn.textContent = '📋 Copy Report';
+    copyBtn.onclick = function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(reportText).then(function () {
+          copyBtn.textContent = '✅ Copied!';
+          setTimeout(function () { copyBtn.textContent = '📋 Copy Report'; }, 1800);
+        }).catch(function () {
+          ta.select();
+          try { document.execCommand('copy'); copyBtn.textContent = '✅ Copied!'; } catch (e) {}
+        });
+      } else {
+        ta.select();
+        try { document.execCommand('copy'); copyBtn.textContent = '✅ Copied!'; } catch (e) {}
+      }
+    };
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.style.cssText = 'padding:6px 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:#27272a;color:#e4e4e7;font-size:12px;cursor:pointer;';
+    closeBtn.textContent = '✕ Close';
+    closeBtn.onclick = function () { bg.remove(); };
+
+    btnGrp.appendChild(copyBtn);
+    btnGrp.appendChild(closeBtn);
+    head.appendChild(btnGrp);
+
+    var ta = document.createElement('textarea');
+    ta.readOnly = true;
+    ta.value = reportText;
+    ta.style.cssText = 'flex:1 1 auto;min-height:360px;width:100%;padding:12px;background:#09090b;color:#d4d4d8;border:none;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.45;resize:none;box-sizing:border-box;outline:none;';
+
+    box.appendChild(head);
+    box.appendChild(ta);
+    bg.appendChild(box);
+    bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
+    document.body.appendChild(bg);
+  }
+
+  function inspectStorageAndLayout() {
+    var report = {
+      suiteVersion: Core ? Core._version : 'unknown',
+      splitActive: splitActive,
+      numCols: numCols,
+      urlHashPattern: (window.location.hash || '').replace(/[a-f0-9-]{8,}/gi, '<ID>'),
+      layoutHost: inspectDocLayout(document, 'host'),
+      layoutChild1: (paneIframes[0] && paneIframes[0].contentDocument)
+        ? inspectDocLayout(paneIframes[0].contentDocument, 'childPane2')
+        : null,
+      sidebarLocalStorageKeys: {},
+      indexedDB: {}
+    };
+
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var lk = localStorage.key(i);
+        if (lk && /side|bar|collapse|layout|nav/i.test(lk) && !/token|key|secret|auth|email/i.test(lk)) {
+          var lv = localStorage.getItem(lk);
+          report.sidebarLocalStorageKeys[lk] = (lv && lv.length <= 40) ? lv : ('str(' + (lv ? lv.length : 0) + ')');
+        }
+      }
+    } catch (e) {}
+
+    function finalize() {
+      showInspectorModal(JSON.stringify(report, null, 2));
+    }
+
+    if (!window.indexedDB) {
+      report.indexedDB.error = 'no indexedDB';
+      finalize();
+      return;
+    }
+
+    var dbsPromise = (typeof window.indexedDB.databases === 'function')
+      ? window.indexedDB.databases().then(function (list) {
+          return (list || []).map(function (d) { return d.name + ' (v' + d.version + ')'; });
+        }).catch(function () { return ['unavailable']; })
+      : Promise.resolve(['not_supported']);
+
+    dbsPromise.then(function (dbNames) {
+      report.indexedDB.databases = dbNames;
+      var req = window.indexedDB.open('keyval-store');
+      req.onerror = function () {
+        report.indexedDB.keyvalError = 'could not open keyval-store';
+        finalize();
+      };
+      req.onsuccess = function (e) {
+        try {
+          var db = e.target.result;
+          report.indexedDB.objectStores = Array.prototype.slice.call(db.objectStoreNames || []);
+          if (!db.objectStoreNames.contains('keyval')) { finalize(); return; }
+          var tx = db.transaction('keyval', 'readonly');
+          var st = tx.objectStore('keyval');
+          var keysReq = st.getAllKeys();
+          var valsReq = st.getAll();
+          tx.oncomplete = function () {
+            var keys = keysReq.result || [];
+            var vals = valsReq.result || [];
+            var prefixes = {};
+            var urlIds = getActiveChatIdCandidatesFromUrl();
+            var matchedIdCore = '';
+            urlIds.forEach(function (cid) {
+              var bare = cid.replace(/^CHAT_/, '');
+              if (bare.length > matchedIdCore.length) matchedIdCore = bare;
+            });
+
+            var relatedKeyTypes = [];
+            var firstAi = (Core && Core.getAssistantBlocks().length) ? Core.getAssistantBlocks()[0] : null;
+            var needles = extractProseNeedles(firstAi);
+            var bestChatIdx = -1;
+            var bestScore = 0;
+
+            for (var i = 0; i < keys.length; i++) {
+              var kStr = String(keys[i]);
+              var prefMatch = kStr.match(/^([A-Za-z0-9]+[_-])/);
+              var pref = prefMatch ? prefMatch[1] : (kStr.length > 24 ? '<long-key>' : kStr);
+              prefixes[pref] = (prefixes[pref] || 0) + 1;
+
+              if (matchedIdCore && kStr.indexOf(matchedIdCore) !== -1) {
+                var vRel = vals[i];
+                relatedKeyTypes.push({
+                  keyPattern: kStr.replace(matchedIdCore, '<CHAT_ID>'),
+                  valType: Array.isArray(vRel) ? ('Array(' + vRel.length + ')') : typeof vRel,
+                  topKeys: (vRel && typeof vRel === 'object' && !Array.isArray(vRel)) ? Object.keys(vRel) : null
+                });
+              }
+
+              var v = vals[i];
+              if (!v || typeof v !== 'object') continue;
+              if (urlIds.indexOf(kStr) !== -1) {
+                bestChatIdx = i;
+                bestScore = 9999;
+                continue;
+              }
+              if (bestScore < 9999) {
+                var ml = Array.isArray(v.messages) ? v.messages : (v.messageMap ? Object.values(v.messageMap) : null);
+                if (ml && ml.length) {
+                  var sc = 0;
+                  for (var j = 0; j < ml.length; j++) {
+                    var low = normSpaces(getMsgPlainContent(ml[j]));
+                    for (var n = 0; n < needles.length; n++) {
+                      if (low.indexOf(needles[n]) !== -1) sc += 3;
+                    }
+                  }
+                  if (sc > bestScore) { bestScore = sc; bestChatIdx = i; }
+                }
+              }
+            }
+
+            report.indexedDB.keyPrefixes = prefixes;
+            report.indexedDB.relatedKeysForThisChat = relatedKeyTypes;
+
+            if (bestChatIdx !== -1) {
+              var chatK = String(keys[bestChatIdx]);
+              var chatV = vals[bestChatIdx];
+              var chatSummary = {
+                matchedKeyPattern: chatK.replace(/[a-f0-9-]{8,}/gi, '<ID>'),
+                topLevelKeys: {}
+              };
+              Object.keys(chatV || {}).forEach(function (tk) {
+                var tv = chatV[tk];
+                if (/msg|message|branch|node|tree|fork|ver|hist|turn|page|child|parent|sib|alt|thread/i.test(tk)) {
+                  chatSummary.topLevelKeys[tk] = describeValueShape(tv, 0);
+                } else {
+                  chatSummary.topLevelKeys[tk] = Array.isArray(tv) ? ('Array(' + tv.length + ')') : (tv && typeof tv === 'object' ? 'Obj(' + Object.keys(tv).length + ')' : typeof tv);
+                }
+              });
+
+              /* Also summarize roles + linkage fields across ALL items in messages/messageMap */
+              var rawMsgs = Array.isArray(chatV.messages) ? chatV.messages : (chatV.messageMap ? Object.values(chatV.messageMap) : []);
+              var msgDigest = [];
+              for (var m = 0; m < Math.min(rawMsgs.length, 30); m++) {
+                var item = rawMsgs[m];
+                if (!item || typeof item !== 'object') continue;
+                var row = { idx: m, role: item.role || null, keys: Object.keys(item) };
+                Object.keys(item).forEach(function (ik) {
+                  if (/id|parent|child|branch|ver|hist|fork|page|sib|alt|prev|next|index|active|selected|uuid/i.test(ik)) {
+                    var iv = item[ik];
+                    if (Array.isArray(iv)) row[ik] = 'Array(' + iv.length + ')';
+                    else if (iv && typeof iv === 'object') row[ik] = 'Obj(' + Object.keys(iv).length + ')';
+                    else if (typeof iv === 'string') row[ik] = iv ? 'str(' + iv.length + ')' : '""';
+                    else row[ik] = iv;
+                  }
+                });
+                msgDigest.push(row);
+              }
+              chatSummary.totalMessagesInField = rawMsgs.length;
+              chatSummary.messagesDigest = msgDigest;
+              report.indexedDB.matchedChat = chatSummary;
+            } else {
+              report.indexedDB.matchedChat = 'NOT_FOUND';
+            }
+
+            finalize();
+          };
+        } catch (err) {
+          report.indexedDB.error = err.message;
+          finalize();
+        }
+      };
+    });
+  }
+
   window.TMPageCompare = {
     open: openLiveSplit,
     close: closeLiveSplit,
     confirmAndDeletePage: confirmAndDeletePage,
-    restoreLastDeleteBackup: restoreLastDeleteBackup
+    restoreLastDeleteBackup: restoreLastDeleteBackup,
+    inspectStorageAndLayout: inspectStorageAndLayout
   };
 })();
