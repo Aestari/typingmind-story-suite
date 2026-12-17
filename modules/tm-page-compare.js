@@ -10,6 +10,7 @@
 
   var Core = window.TMCore;
   var STYLE_ID = 'tm-pc-style';
+  var WORKSPACE_ID = 'tm-pc-workspace';
   var BACKUP_KEY = 'tm_pc_last_delete_backup_v1';
 
   function isDeleteEnabled() {
@@ -17,7 +18,7 @@
   }
 
   function getTypographySettings() {
-    var def = { enabled: true, fontSize: 15, lineHeight: 1.65, paraSpacing: 0.9, letterSpacing: 0, fontFamily: 'inherit' };
+    var def = { enabled: true, fontSize: 15, lineHeight: 1.65, paraSpacing: 0.95, letterSpacing: 0, fontFamily: 'inherit' };
     try {
       var saved = JSON.parse(localStorage.getItem('tm_reader_typography_v2') || '{}');
       return Object.assign(def, saved);
@@ -68,7 +69,6 @@
     return out;
   }
 
-  /* Extract clean prose snippets from a rendered AI block (ignoring thinking headers & extension UI) */
   function extractProseNeedles(blockEl) {
     var needles = [];
     if (!blockEl) return needles;
@@ -89,7 +89,22 @@
     return needles;
   }
 
-  /* --- Fast, Reliable IndexedDB (keyval-store) Sibling Page Reader --- */
+  /* Measure TypingMind's chat workspace left edge (right beside left sidebar) so we fill 100% of chat width cleanly */
+  function detectWorkspaceBounds(fullWidthMode) {
+    if (fullWidthMode || window.innerWidth < 900) {
+      return { left: 0, top: 48 };
+    }
+    var chatWrap = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
+    if (chatWrap) {
+      var r = chatWrap.getBoundingClientRect();
+      if (r.width > 300) {
+        return { left: Math.max(0, Math.round(r.left)), top: 48 };
+      }
+    }
+    return { left: 0, top: 48 };
+  }
+
+  /* --- Fast IndexedDB (keyval-store) Sibling Page + Full Downstream Thread Reader --- */
   function loadSiblingPagesFromIDB(turnIdx, blockEl, callback) {
     var needles = extractProseNeedles(blockEl);
     var urlChatIds = getActiveChatIdCandidatesFromUrl();
@@ -110,15 +125,11 @@
         }
         var tx = db.transaction('keyval', 'readonly');
         var store = tx.objectStore('keyval');
-
-        /* Try direct URL Chat ID lookup first (< 2ms!), with full scan fallback */
         var directHits = [];
         urlChatIds.forEach(function (cid) {
           var g = store.get(cid);
           g.onsuccess = function () {
-            if (g.result && typeof g.result === 'object') {
-              directHits.push({ key: cid, val: g.result });
-            }
+            if (g.result && typeof g.result === 'object') directHits.push({ key: cid, val: g.result });
           };
         });
 
@@ -131,7 +142,6 @@
             return;
           }
 
-          /* Fallback: scan keyval store by normalized prose needles */
           var tx2 = db.transaction('keyval', 'readonly');
           var st2 = tx2.objectStore('keyval');
           var keysReq = st2.getAllKeys();
@@ -160,14 +170,11 @@
                   if (low.indexOf(needles[n]) !== -1) score += 3;
                 }
               }
-              if (score > bestScore) {
-                bestScore = score;
-                bestIdx = i;
-              }
+              if (score > bestScore) { bestScore = score; bestIdx = i; }
             }
 
             if (bestIdx === -1) {
-              callback({ error: 'Could not locate this chat in TypingMind storage (URL ids checked: ' + (urlChatIds.join(', ') || 'none') + ').', pages: [], chatKeyInDB: null });
+              callback({ error: 'Could not locate this chat in TypingMind storage.', pages: [], chatKeyInDB: null });
               return;
             }
             extractPagesFromChatRecord(keys[bestIdx], vals[bestIdx], turnIdx, needles, callback);
@@ -184,22 +191,68 @@
     try {
       var isMapFormat = !Array.isArray(chatObj.messages) && !!chatObj.messageMap;
       var rawMsgs = isMapFormat ? Object.values(chatObj.messageMap) : (chatObj.messages || []);
-
-      /* Flatten nested versions/branches if TypingMind stored them inside a message object */
       var allMsgs = rawMsgs.filter(function (m) { return m && typeof m === 'object'; });
+
       var msgById = {};
       var childrenByParent = {};
 
+      function parentKeyOf(m) {
+        if (!m) return '__ROOT__';
+        if (m.parentId !== undefined && m.parentId !== null && m.parentId !== '') return String(m.parentId);
+        if (m.parentMessageId !== undefined && m.parentMessageId !== null && m.parentMessageId !== '') return String(m.parentMessageId);
+        if (m.parent !== undefined && m.parent !== null && m.parent !== '') return String(m.parent);
+        return '__ROOT__';
+      }
+
       allMsgs.forEach(function (m) {
         if (m.id !== undefined && m.id !== null) msgById[String(m.id)] = m;
-        var pid = (m.parentId !== undefined && m.parentId !== null && m.parentId !== '')
-          ? String(m.parentId)
-          : ((m.parentMessageId !== undefined && m.parentMessageId !== null && m.parentMessageId !== '')
-              ? String(m.parentMessageId)
-              : ((m.parent !== undefined && m.parent !== null && m.parent !== '') ? String(m.parent) : '__ROOT__'));
+        var pid = parentKeyOf(m);
         if (!childrenByParent[pid]) childrenByParent[pid] = [];
         childrenByParent[pid].push(m);
       });
+
+      /* Collect linear downstream thread (user -> assistant -> user -> assistant...) for full-thread column display */
+      function collectDownstreamTurns(startAiId) {
+        var turns = [];
+        if (startAiId === undefined || startAiId === null) return turns;
+        var curId = String(startAiId);
+        var guard = 0;
+        var seen = {};
+        while (curId && ++guard < 80) {
+          if (seen[curId]) break;
+          seen[curId] = true;
+          var kids = childrenByParent[curId] || [];
+          if (!kids.length) break;
+          /* Pick latest child along the branch */
+          var nextUser = kids.filter(function (k) { return k && k.role === 'user'; });
+          var chosen = nextUser.length ? nextUser[nextUser.length - 1] : kids[kids.length - 1];
+          if (!chosen) break;
+          turns.push({
+            role: chosen.role || 'user',
+            text: getMsgPlainContent(chosen),
+            model: chosen.model || '',
+            id: chosen.id,
+            siblingCount: nextUser.length > 1 ? nextUser.length : 1
+          });
+          if (chosen.role === 'user' && chosen.id !== undefined) {
+            var aiKids = (childrenByParent[String(chosen.id)] || []).filter(function (k) { return k && k.role === 'assistant'; });
+            if (aiKids.length) {
+              var chosenAi = aiKids[aiKids.length - 1];
+              turns.push({
+                role: 'assistant',
+                text: getMsgPlainContent(chosenAi),
+                model: chosenAi.model || '',
+                id: chosenAi.id,
+                siblingCount: aiKids.length > 1 ? aiKids.length : 1
+              });
+              curId = chosenAi.id !== undefined ? String(chosenAi.id) : null;
+              continue;
+            }
+          }
+          curId = chosen.id !== undefined ? String(chosen.id) : null;
+        }
+        return turns;
+      }
 
       function countDescendants(startId) {
         if (startId === undefined || startId === null) return 0;
@@ -217,7 +270,6 @@
         return count;
       }
 
-      /* Match the active assistant message using our clean prose needles */
       var activeAiMsg = null;
       var bestAiScore = 0;
       allMsgs.forEach(function (m) {
@@ -229,13 +281,9 @@
           if (nd && low.indexOf(nd) !== -1) sc += 2;
           else if (nd && nd.length > 24 && low.indexOf(nd.slice(0, 24)) !== -1) sc += 1;
         });
-        if (sc > bestAiScore) {
-          bestAiScore = sc;
-          activeAiMsg = m;
-        }
+        if (sc > bestAiScore) { bestAiScore = sc; activeAiMsg = m; }
       });
 
-      /* Secondary fallback: pick the turnIdx-th assistant message along the active chain */
       if (!activeAiMsg) {
         var aiOnly = allMsgs.filter(function (m) { return m.role === 'assistant'; });
         activeAiMsg = aiOnly[Math.min(Math.max(0, turnIdx - 1), aiOnly.length - 1)] || null;
@@ -246,16 +294,10 @@
         return;
       }
 
-      var aiParentId = (activeAiMsg.parentId !== undefined && activeAiMsg.parentId !== null && activeAiMsg.parentId !== '')
-        ? String(activeAiMsg.parentId)
-        : ((activeAiMsg.parentMessageId !== undefined && activeAiMsg.parentMessageId !== null && activeAiMsg.parentMessageId !== '')
-            ? String(activeAiMsg.parentMessageId)
-            : ((activeAiMsg.parent !== undefined && activeAiMsg.parent !== null && activeAiMsg.parent !== '') ? String(activeAiMsg.parent) : '__ROOT__'));
-
+      var aiParentId = parentKeyOf(activeAiMsg);
       var pages = [];
       var aiSiblings = (childrenByParent[aiParentId] || []).filter(function (m) { return m.role === 'assistant'; });
 
-      /* Case 1: Regenerated assistant replies sharing the same user prompt */
       if (aiSiblings.length > 1) {
         var sharedPrompt = msgById[aiParentId] || null;
         var sharedPromptText = getMsgPlainContent(sharedPrompt);
@@ -271,6 +313,7 @@
             deleteIds: [aiM.id],
             promptText: sharedPromptText,
             assistantText: aText,
+            downstreamTurns: collectDownstreamTurns(aiM.id),
             wordCount: countWords(aText),
             downstreamCount: countDescendants(aiM.id),
             modelName: (Core && Core.getModelForTurn(turnIdx, pgNum)) || (aiM.model || '')
@@ -278,31 +321,17 @@
         });
       }
 
-      /* Case 2: Sibling user prompts (including Turn #1 root prompts sharing __ROOT__!) */
       if (!pages.length) {
         var parentUserMsg = msgById[aiParentId] || null;
-        /* If TypingMind didn't set parentId on the assistant message, find the immediately preceding user message */
         if (!parentUserMsg) {
           var activeIdx = allMsgs.indexOf(activeAiMsg);
           for (var back = activeIdx - 1; back >= 0; back--) {
-            if (allMsgs[back] && allMsgs[back].role === 'user') {
-              parentUserMsg = allMsgs[back];
-              break;
-            }
+            if (allMsgs[back] && allMsgs[back].role === 'user') { parentUserMsg = allMsgs[back]; break; }
           }
         }
-        var grandParentId = '__ROOT__';
-        if (parentUserMsg) {
-          grandParentId = (parentUserMsg.parentId !== undefined && parentUserMsg.parentId !== null && parentUserMsg.parentId !== '')
-            ? String(parentUserMsg.parentId)
-            : ((parentUserMsg.parentMessageId !== undefined && parentUserMsg.parentMessageId !== null && parentUserMsg.parentMessageId !== '')
-                ? String(parentUserMsg.parentMessageId)
-                : ((parentUserMsg.parent !== undefined && parentUserMsg.parent !== null && parentUserMsg.parent !== '') ? String(parentUserMsg.parent) : '__ROOT__'));
-        }
-
+        var grandParentId = parentUserMsg ? parentKeyOf(parentUserMsg) : '__ROOT__';
         var userSiblings = (childrenByParent[grandParentId] || []).filter(function (m) { return m.role === 'user'; });
 
-        /* Case 2b: Check branches/versions array directly on parentUserMsg or activeAiMsg */
         if (userSiblings.length <= 1 && parentUserMsg) {
           if (Array.isArray(parentUserMsg.branches) && parentUserMsg.branches.length > 1) userSiblings = parentUserMsg.branches;
           else if (Array.isArray(parentUserMsg.versions) && parentUserMsg.versions.length > 1) userSiblings = parentUserMsg.versions;
@@ -328,6 +357,7 @@
               deleteIds: delIds,
               promptText: getMsgPlainContent(uM),
               assistantText: aText,
+              downstreamTurns: pairedAi ? collectDownstreamTurns(pairedAi.id) : [],
               wordCount: countWords(aText),
               downstreamCount: pairedAi ? countDescendants(pairedAi.id) : 0,
               modelName: (Core && Core.getModelForTurn(turnIdx, pgNum)) || (pairedAi && pairedAi.model ? pairedAi.model : '')
@@ -336,7 +366,6 @@
         }
       }
 
-      /* Case 3: Check versions/alternatives directly on activeAiMsg */
       if (!pages.length) {
         var altList = Array.isArray(activeAiMsg.versions) ? activeAiMsg.versions
           : (Array.isArray(activeAiMsg.branches) ? activeAiMsg.branches
@@ -354,6 +383,7 @@
               deleteIds: alt && alt.id ? [alt.id] : [],
               promptText: '',
               assistantText: aText,
+              downstreamTurns: [],
               wordCount: countWords(aText),
               downstreamCount: 0,
               modelName: (Core && Core.getModelForTurn(turnIdx, pgNum)) || (alt && alt.model ? alt.model : '')
@@ -362,7 +392,6 @@
         }
       }
 
-      /* Case 4: Check chatObj.branches / chatObj.threads / message-array grouped by branch */
       if (!pages.length) {
         var singleText = getMsgPlainContent(activeAiMsg);
         pages.push({
@@ -374,6 +403,7 @@
           deleteIds: [],
           promptText: '',
           assistantText: singleText,
+          downstreamTurns: collectDownstreamTurns(activeAiMsg.id),
           wordCount: countWords(singleText),
           downstreamCount: countDescendants(activeAiMsg.id),
           modelName: (Core && Core.getModelForTurn(turnIdx, 1)) || (activeAiMsg.model || ''),
@@ -442,7 +472,7 @@
     return { baseSegments: baseSegs, compareSegments: cmpSegs };
   }
 
-  /* --- Live Style Linter Scanner for Each Inline Column --- */
+  /* --- Live Style Linter Scanner for Each Column --- */
   function scanTextWithStyleEngine(text) {
     var eng = window.TMStyleEngine;
     if (!eng || !text) return { count: 0, spans: [] };
@@ -487,6 +517,71 @@
     return { count: merged.length, spans: merged };
   }
 
+  /* --- Clean Markdown Prose Renderer (Headings, Bold, Italics, Lists, Blockquotes) --- */
+  function appendInlineMarkdown(parentEl, lineText) {
+    var rx = /(\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_)/g;
+    var parts = String(lineText || '').split(rx);
+    parts.forEach(function (part) {
+      if (!part) return;
+      if (/^\*\*[^*]+\*\*$/.test(part)) {
+        var b = document.createElement('strong');
+        b.textContent = part.slice(2, -2);
+        parentEl.appendChild(b);
+      } else if (/^\*[^*]+\*$/.test(part) || /^_[^_]+_$/.test(part)) {
+        var em = document.createElement('em');
+        em.textContent = part.slice(1, -1);
+        parentEl.appendChild(em);
+      } else {
+        parentEl.appendChild(document.createTextNode(part));
+      }
+    });
+  }
+
+  function renderRichMarkdownProse(containerEl, mdText, paraSpacingEm) {
+    var lines = String(mdText || '').split(/\r?\n/);
+    var frag = document.createDocumentFragment();
+    var marginStyle = (paraSpacingEm || 0.95) + 'em';
+
+    lines.forEach(function (rawLine) {
+      var trimmed = rawLine.trim();
+      if (!trimmed) return;
+      if (/^[-*_]{3,}$/.test(trimmed)) {
+        var hr = document.createElement('hr');
+        hr.style.cssText = 'border:none;border-top:1px solid rgba(255,255,255,0.14);margin:12px 0;';
+        frag.appendChild(hr);
+        return;
+      }
+      var hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        var lvl = hMatch[1].length;
+        var h = document.createElement('h' + Math.min(4, Math.max(2, lvl)));
+        h.style.cssText = 'font-weight:700;color:#f4f4f5;margin:0 0 ' + marginStyle + ' 0;font-size:' + (lvl === 1 ? '1.22em' : (lvl === 2 ? '1.12em' : '1.04em')) + ';';
+        appendInlineMarkdown(h, hMatch[2]);
+        frag.appendChild(h);
+        return;
+      }
+      if (/^>\s*/.test(trimmed)) {
+        var bq = document.createElement('blockquote');
+        bq.style.cssText = 'border-left:3px solid rgba(56,189,248,0.45);padding-left:10px;margin:0 0 ' + marginStyle + ' 0;color:#cbd5e1;';
+        appendInlineMarkdown(bq, trimmed.replace(/^>\s*/, ''));
+        frag.appendChild(bq);
+        return;
+      }
+      var p = document.createElement('p');
+      p.style.cssText = 'margin:0 0 ' + marginStyle + ' 0;';
+      if (/^[-*•]\s+/.test(trimmed)) {
+        p.style.paddingLeft = '12px';
+        p.appendChild(document.createTextNode('• '));
+        appendInlineMarkdown(p, trimmed.replace(/^[-*•]\s+/, ''));
+      } else {
+        appendInlineMarkdown(p, trimmed);
+      }
+      frag.appendChild(p);
+    });
+
+    containerEl.appendChild(frag);
+  }
+
   /* --- Switch TypingMind's Native Pager to Target Page --- */
   function findTurnPagerControls(blockEl) {
     var scope = blockEl;
@@ -518,7 +613,7 @@
   function switchTypingMindToPage(turnIdx, targetPageNum, onDone) {
     var steps = 0;
     function step() {
-      if (++steps > 30) { if (onDone) onDone(false); return; }
+      if (++steps > 35) { if (onDone) onDone(false); return; }
       var blocks = Core ? Core.getAssistantBlocks() : [];
       var blk = blocks[turnIdx - 1];
       if (!blk) { if (onDone) onDone(false); return; }
@@ -600,9 +695,7 @@
       if (res.isMapFormat && updatedChat.messageMap) {
         Object.keys(updatedChat.messageMap).forEach(function (k) {
           var m = updatedChat.messageMap[k];
-          if (delSet[String(k)] || (m && delSet[String(m.id)])) {
-            delete updatedChat.messageMap[k];
-          }
+          if (delSet[String(k)] || (m && delSet[String(m.id)])) delete updatedChat.messageMap[k];
         });
       } else if (Array.isArray(updatedChat.messages)) {
         updatedChat.messages = updatedChat.messages.filter(function (m) {
@@ -644,20 +737,13 @@
   function restoreLastDeleteBackup() {
     var raw = null;
     try { raw = localStorage.getItem(BACKUP_KEY); } catch (e) {}
-    if (!raw) {
-      alert('No recent page-delete backup found.');
-      return;
-    }
+    if (!raw) { alert('No recent page-delete backup found.'); return; }
     var bak;
     try { bak = JSON.parse(raw); } catch (e) { alert('Backup data is unreadable.'); return; }
-    if (!bak || !bak.chatKeyInDB || !bak.chatSnapshot) {
-      alert('No valid page-delete backup found.');
-      return;
-    }
+    if (!bak || !bak.chatKeyInDB || !bak.chatSnapshot) { alert('No valid page-delete backup found.'); return; }
     var when = new Date(bak.savedAt || Date.now()).toLocaleString();
-    if (!window.confirm('↩️ Restore chat snapshot from before deleting Page ' + bak.deletedPage + ' (' + when + ')?\n\nThe page will reload immediately.')) {
-      return;
-    }
+    if (!window.confirm('↩️ Restore chat snapshot from before deleting Page ' + bak.deletedPage + ' (' + when + ')?\n\nThe page will reload immediately.')) return;
+
     var writeReq = window.indexedDB.open('keyval-store');
     writeReq.onsuccess = function (ev) {
       try {
@@ -669,30 +755,27 @@
           if (Core) Core.showToast('↩️ Restored deleted page — reloading...', 2000);
           setTimeout(function () { window.location.reload(); }, 350);
         };
-      } catch (err) {
-        alert('Restore failed: ' + err.message);
-      }
+      } catch (err) { alert('Restore failed: ' + err.message); }
     };
   }
 
-  /* --- Inline 2/3-Column Stylesheet (Mounted Directly on the Native Chat Page) --- */
+  /* --- Full-Width / Full-Height Edge-to-Edge Thread Columns Stylesheet --- */
   var CSS = [
-    '.tm-pc-orig-hidden { display: none !important; }',
-    '.tm-pc-inline-wrap { width: 100%; margin: 6px 0 10px 0; background: #141418; border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; overflow: hidden; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
-    '.tm-pc-topbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding: 7px 10px; background: #18181b; border-bottom: 1px solid rgba(255,255,255,0.12); }',
+    '#' + WORKSPACE_ID + ' { position: fixed; top: 48px; right: 0; bottom: 0; left: 0; z-index: 9400; background: #141418; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; border-top: 1px solid rgba(255,255,255,0.12); }',
+    '.tm-pc-topbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding: 7px 12px; background: #18181b; border-bottom: 1px solid rgba(255,255,255,0.12); flex-shrink: 0; }',
     '.tm-pc-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }',
-    '.tm-pc-btn { padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.16); background: #27272a; color: #e4e4e7; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }',
+    '.tm-pc-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.16); background: #27272a; color: #e4e4e7; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }',
     '.tm-pc-btn:hover { background: #3f3f46; color: #fff; }',
     '.tm-pc-btn.active { background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.6); color: #7dd3fc; }',
     '.tm-pc-btn.emerald { background: rgba(16,185,129,0.16); border-color: rgba(52,211,153,0.5); color: #6ee7b7; }',
     '.tm-pc-btn.danger { background: rgba(239,68,68,0.14); border-color: rgba(248,113,113,0.45); color: #fca5a5; }',
-    '.tm-pc-grid { display: grid; gap: 8px; padding: 8px; box-sizing: border-box; }',
+    '.tm-pc-grid { flex: 1 1 auto; display: grid; gap: 8px; padding: 8px; overflow: hidden; min-height: 0; box-sizing: border-box; }',
     '.tm-pc-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }',
     '.tm-pc-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }',
-    '@media (max-width: 720px) { .tm-pc-grid.cols-2, .tm-pc-grid.cols-3 { grid-template-columns: 1fr; } }',
-    '.tm-pc-col { display: flex; flex-direction: column; min-width: 0; background: #18181b; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; overflow: hidden; }',
+    '@media (max-width: 720px) { .tm-pc-grid.cols-2, .tm-pc-grid.cols-3 { grid-template-columns: 1fr; overflow-y: auto; } }',
+    '.tm-pc-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #18181b; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; overflow: hidden; }',
     '.tm-pc-col.is-baseline { border-color: rgba(56,189,248,0.6); }',
-    '.tm-pc-col-head { display: flex; flex-direction: column; gap: 5px; padding: 7px 9px; background: rgba(255,255,255,0.03); border-bottom: 1px solid rgba(255,255,255,0.1); flex-shrink: 0; }',
+    '.tm-pc-col-head { display: flex; flex-direction: column; gap: 5px; padding: 7px 10px; background: rgba(255,255,255,0.03); border-bottom: 1px solid rgba(255,255,255,0.1); flex-shrink: 0; }',
     '.tm-pc-col-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; }',
     '.tm-pc-select { background: #111113; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.2); border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 600; max-width: 145px; }',
     '.tm-pc-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; background: rgba(255,255,255,0.07); color: #d4d4d8; border: 1px solid rgba(255,255,255,0.12); }',
@@ -700,8 +783,14 @@
     '.tm-pc-badge.leaf { background: rgba(52,211,153,0.14); border-color: rgba(52,211,153,0.35); color: #6ee7b7; }',
     '.tm-pc-badge.branch { background: rgba(245,158,11,0.14); border-color: rgba(251,191,36,0.4); color: #fcd34d; }',
     '.tm-pc-badge.offence { background: rgba(239,68,68,0.14); border-color: rgba(248,113,113,0.4); color: #fca5a5; }',
-    '.tm-pc-prompt-box { padding: 6px 9px; background: rgba(52,211,153,0.06); border-bottom: 1px solid rgba(52,211,153,0.18); font-size: 11px; color: #a7f3d0; max-height: 90px; overflow-y: auto; white-space: pre-wrap; flex-shrink: 0; }',
-    '.tm-pc-col-body { max-height: 74vh; overflow-y: auto; padding: 12px 14px; color: #e4e4e7; white-space: pre-wrap; word-break: break-word; user-select: text; }',
+    '.tm-pc-col-scroll { flex: 1 1 auto; overflow-y: auto; padding: 12px 14px 36px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }',
+    '.tm-pc-user-bubble { background: rgba(45, 134, 114, 0.34); border: 1px solid rgba(52, 211, 153, 0.36); border-radius: 10px; padding: 9px 11px; color: #ecfdf5; font-size: 12.5px; line-height: 1.5; }',
+    '.tm-pc-user-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 10.5px; color: #a7f3d0; font-weight: 700; }',
+    '.tm-pc-user-body { white-space: pre-wrap; word-break: break-word; }',
+    '.tm-pc-user-body.folded { display: none; }',
+    '.tm-pc-col-body { color: #e4e4e7; word-break: break-word; user-select: text; }',
+    '.tm-pc-col-body.raw-mode { white-space: pre-wrap; }',
+    '.tm-pc-turn-divider { border-top: 1px dashed rgba(255,255,255,0.14); padding-top: 10px; margin-top: 4px; }',
     '.tm-pc-diff-add { background: rgba(52,211,153,0.22); border-bottom: 1px solid rgba(52,211,153,0.65); border-radius: 3px; padding: 0 1px; }',
     '.tm-pc-diff-rem { background: rgba(251,191,36,0.2); border-bottom: 1px solid rgba(251,191,36,0.65); border-radius: 3px; padding: 0 1px; }',
     '.tm-pc-sl-mark { background: rgba(248,113,113,0.26); border-bottom: 1.5px wavy #f87171; border-radius: 3px; padding: 0 1px; }'
@@ -716,7 +805,7 @@
     document.head.appendChild(s);
   }
 
-  function renderColumnBody(bodyEl, page, mode, diffSegments, styleScan) {
+  function renderAiProseBlock(bodyEl, text, mode, diffSegments, styleScan) {
     bodyEl.innerHTML = '';
     var typo = getTypographySettings();
     if (typo.enabled) {
@@ -726,13 +815,13 @@
       bodyEl.style.letterSpacing = (typo.letterSpacing || 0) + 'em';
     }
 
-    var text = page.assistantText || '(Empty response)';
+    var safeText = text || '(Empty response)';
     if (mode === 'diff' && Array.isArray(diffSegments)) {
+      bodyEl.classList.add('raw-mode');
       var frag = document.createDocumentFragment();
       diffSegments.forEach(function (seg) {
-        if (!seg.changed) {
-          frag.appendChild(document.createTextNode(seg.text));
-        } else {
+        if (!seg.changed) frag.appendChild(document.createTextNode(seg.text));
+        else {
           var sp = document.createElement('span');
           sp.className = seg.isBase ? 'tm-pc-diff-rem' : 'tm-pc-diff-add';
           sp.textContent = seg.text;
@@ -744,75 +833,73 @@
     }
 
     if (mode === 'linter' && styleScan && styleScan.spans.length) {
+      bodyEl.classList.add('raw-mode');
       var frag2 = document.createDocumentFragment();
       var cursor = 0;
       styleScan.spans.forEach(function (sp) {
-        if (sp.start > cursor) frag2.appendChild(document.createTextNode(text.slice(cursor, sp.start)));
+        if (sp.start > cursor) frag2.appendChild(document.createTextNode(safeText.slice(cursor, sp.start)));
         var mk = document.createElement('span');
         mk.className = 'tm-pc-sl-mark';
         mk.title = 'Style Offence: ' + sp.label;
-        mk.textContent = text.slice(sp.start, sp.end);
+        mk.textContent = safeText.slice(sp.start, sp.end);
         frag2.appendChild(mk);
         cursor = sp.end;
       });
-      if (cursor < text.length) frag2.appendChild(document.createTextNode(text.slice(cursor)));
+      if (cursor < safeText.length) frag2.appendChild(document.createTextNode(safeText.slice(cursor)));
       bodyEl.appendChild(frag2);
       return;
     }
 
-    bodyEl.textContent = text;
+    bodyEl.classList.remove('raw-mode');
+    renderRichMarkdownProse(bodyEl, safeText, typo.enabled ? typo.paraSpacing : 0.95);
   }
 
-  function closeInlineCompare(blockEl) {
-    if (!blockEl) return;
-    blockEl.querySelectorAll(':scope > .tm-pc-inline-wrap').forEach(function (w) { w.remove(); });
-    blockEl.querySelectorAll(':scope > .tm-pc-orig-hidden').forEach(function (c) { c.classList.remove('tm-pc-orig-hidden'); });
+  function closeCompareWorkspace() {
+    var ws = document.getElementById(WORKSPACE_ID);
+    if (ws) ws.remove();
   }
 
-  /* --- Toggle Inline 2/3-Column View Directly Inside the Native Chat Message --- */
-  function openCompareInline(turnIdx, blockEl) {
-    if (!blockEl) return;
+  /* --- Open Full-Width, Full-Thread 2/3-Column Workspace --- */
+  function openCompareWorkspace(turnIdx, blockEl) {
     ensureStyle();
-
-    /* Clicking ⫴ Compare again closes inline columns cleanly */
-    if (blockEl.querySelector(':scope > .tm-pc-inline-wrap')) {
-      closeInlineCompare(blockEl);
+    if (document.getElementById(WORKSPACE_ID)) {
+      closeCompareWorkspace();
       return;
     }
 
-    var wrap = document.createElement('div');
-    wrap.className = 'tm-pc-inline-wrap';
-    wrap.innerHTML = '<div class="tm-pc-topbar"><strong>⫴ Loading sibling pages for Turn #' + turnIdx + '...</strong></div>';
+    var fullWidthMode = true; /* Default to edge-to-edge full width (like 3 side-by-side windows!) */
+    var ws = document.createElement('div');
+    ws.id = WORKSPACE_ID;
 
-    /* Hide native single-column content while inline columns are open */
-    Array.from(blockEl.children).forEach(function (child) {
-      if (child.classList.contains('tm-tf-header-strip') || child.classList.contains('tm-pml-v7-row')) return;
-      child.classList.add('tm-pc-orig-hidden');
-    });
+    function syncWorkspacePosition() {
+      var b = detectWorkspaceBounds(fullWidthMode);
+      ws.style.left = b.left + 'px';
+      ws.style.top = b.top + 'px';
+    }
+    syncWorkspacePosition();
 
-    var pmlRow = blockEl.querySelector(':scope > .tm-pml-v7-row');
-    if (pmlRow && pmlRow.nextSibling) blockEl.insertBefore(wrap, pmlRow.nextSibling);
-    else if (pmlRow) blockEl.appendChild(wrap);
-    else blockEl.insertBefore(wrap, blockEl.firstChild);
+    ws.innerHTML = '<div class="tm-pc-topbar"><strong>⫴ Loading full branch threads for Turn #' + turnIdx + '...</strong></div>';
+    document.body.appendChild(ws);
 
     loadSiblingPagesFromIDB(turnIdx, blockEl, function (res) {
       if (res.error || !res.pages.length) {
-        wrap.innerHTML =
+        ws.innerHTML =
           '<div class="tm-pc-topbar"><strong>⫴ Page Compare — Turn #' + turnIdx + '</strong>' +
-          '<button type="button" class="tm-pc-btn" id="tm-pc-inline-err-close">✕ Exit Columns</button></div>' +
-          '<div style="padding:12px;color:#fca5a5;font-size:12px;">' + (res.error || 'No pages found for this turn.') + '</div>';
-        var cb = wrap.querySelector('#tm-pc-inline-err-close');
-        if (cb) cb.onclick = function () { closeInlineCompare(blockEl); };
+          '<button type="button" class="tm-pc-btn" id="tm-pc-ws-err-close">✕ Exit Columns</button></div>' +
+          '<div style="padding:18px;color:#fca5a5;font-size:13px;">' + (res.error || 'No pages found for this turn.') + '</div>';
+        var cb = document.getElementById('tm-pc-ws-err-close');
+        if (cb) cb.onclick = closeCompareWorkspace;
         return;
       }
 
       var allPages = res.pages;
-      var numCols = (window.innerWidth >= 1220 && allPages.length >= 3) ? 3 : 2;
+      var numCols = (window.innerWidth >= 1180 && allPages.length >= 3) ? 3 : 2;
       var highlightMode = 'normal'; // 'normal' | 'diff' | 'linter'
       var baselineColIdx = 0;
       var pinCol1 = false;
       var syncScroll = true;
-      var showPrompts = false;
+      var promptsFoldedDefault = false;
+      var promptFoldOverrides = {};
       var isSyncingScroll = false;
 
       var styleScansByPage = {};
@@ -820,7 +907,6 @@
         styleScansByPage[p.pageNumber] = scanTextWithStyleEngine(p.assistantText);
       });
 
-      /* Start with the currently active page + its nearest neighbors */
       var activeIdx = allPages.findIndex(function (p) { return p.isActive; });
       if (activeIdx === -1) activeIdx = allPages.length - 1;
       var startIdx = Math.max(0, Math.min(activeIdx - (numCols - 1), allPages.length - numCols));
@@ -842,7 +928,7 @@
         var curPos = allPages.findIndex(function (p) { return p.pageNumber === colPageNums[colIdx]; });
         if (curPos === -1) curPos = 0;
         colPageNums[colIdx] = allPages[(curPos + dir + allPages.length) % allPages.length].pageNumber;
-        renderInline();
+        renderWorkspace();
       }
 
       function shiftAllCols(dir) {
@@ -853,12 +939,45 @@
           if (pos === -1) pos = i % allPages.length;
           colPageNums[i] = allPages[(pos + dir + allPages.length) % allPages.length].pageNumber;
         }
-        renderInline();
+        renderWorkspace();
       }
 
-      function renderInline() {
+      function makePromptBubble(label, promptText, foldKey) {
+        var folded = Object.prototype.hasOwnProperty.call(promptFoldOverrides, foldKey)
+          ? promptFoldOverrides[foldKey]
+          : promptsFoldedDefault;
+
+        var box = document.createElement('div');
+        box.className = 'tm-pc-user-bubble';
+        var head = document.createElement('div');
+        head.className = 'tm-pc-user-head';
+        var lbl = document.createElement('span');
+        lbl.textContent = label + (folded ? (' — ' + promptText.replace(/\s+/g, ' ').slice(0, 58) + '…') : '');
+        var fBtn = document.createElement('button');
+        fBtn.type = 'button';
+        fBtn.className = 'tm-pc-btn';
+        fBtn.style.padding = '1px 6px';
+        fBtn.textContent = folded ? '▸ Unfold' : '▾ Fold';
+        fBtn.onclick = function () {
+          promptFoldOverrides[foldKey] = !folded;
+          renderWorkspace();
+        };
+        head.appendChild(lbl);
+        head.appendChild(fBtn);
+
+        var body = document.createElement('div');
+        body.className = 'tm-pc-user-body' + (folded ? ' folded' : '');
+        body.textContent = promptText;
+
+        box.appendChild(head);
+        box.appendChild(body);
+        return box;
+      }
+
+      function renderWorkspace() {
+        syncWorkspacePosition();
         normalizeColCount();
-        wrap.innerHTML = '';
+        ws.innerHTML = '';
 
         var topbar = document.createElement('div');
         topbar.className = 'tm-pc-topbar';
@@ -866,42 +985,43 @@
         var leftGrp = document.createElement('div');
         leftGrp.className = 'tm-pc-group';
         var titleEl = document.createElement('strong');
-        titleEl.style.fontSize = '12px';
-        titleEl.textContent = '⫴ Turn #' + turnIdx + ' (' + allPages.length + ' pages)';
+        titleEl.style.fontSize = '12.5px';
+        titleEl.textContent = '⫴ Full-Thread Compare — Turn #' + turnIdx + ' (' + allPages.length + ' pages)';
         leftGrp.appendChild(titleEl);
 
         var btn2 = document.createElement('button');
         btn2.type = 'button';
         btn2.className = 'tm-pc-btn' + (numCols === 2 ? ' active' : '');
         btn2.textContent = '2 Cols';
-        btn2.onclick = function () { numCols = 2; renderInline(); };
-        leftGrp.appendChild(btn2);
+        btn2.onclick = function () { numCols = 2; renderWorkspace(); };
 
         var btn3 = document.createElement('button');
         btn3.type = 'button';
         btn3.className = 'tm-pc-btn' + (numCols === 3 ? ' active' : '');
         btn3.textContent = '3 Cols';
-        btn3.onclick = function () { numCols = 3; renderInline(); };
+        btn3.onclick = function () { numCols = 3; renderWorkspace(); };
+
+        leftGrp.appendChild(btn2);
         leftGrp.appendChild(btn3);
 
         if (allPages.length > numCols) {
           var prevAll = document.createElement('button');
           prevAll.type = 'button';
           prevAll.className = 'tm-pc-btn';
-          prevAll.textContent = '◀ Prev';
+          prevAll.textContent = '◀ Prev Set';
           prevAll.onclick = function () { shiftAllCols(-1); };
 
           var nextAll = document.createElement('button');
           nextAll.type = 'button';
           nextAll.className = 'tm-pc-btn';
-          nextAll.textContent = 'Next ▶';
+          nextAll.textContent = 'Next Set ▶';
           nextAll.onclick = function () { shiftAllCols(1); };
 
           var pinBtn = document.createElement('button');
           pinBtn.type = 'button';
           pinBtn.className = 'tm-pc-btn' + (pinCol1 ? ' active' : '');
           pinBtn.textContent = pinCol1 ? '📌 Col 1 Pinned' : '📌 Pin Col 1';
-          pinBtn.onclick = function () { pinCol1 = !pinCol1; renderInline(); };
+          pinBtn.onclick = function () { pinCol1 = !pinCol1; renderWorkspace(); };
 
           leftGrp.appendChild(prevAll);
           leftGrp.appendChild(nextAll);
@@ -914,48 +1034,60 @@
         var diffBtn = document.createElement('button');
         diffBtn.type = 'button';
         diffBtn.className = 'tm-pc-btn' + (highlightMode === 'diff' ? ' active' : '');
-        diffBtn.textContent = '🔍 Diffs';
-        diffBtn.onclick = function () { highlightMode = (highlightMode === 'diff' ? 'normal' : 'diff'); renderInline(); };
+        diffBtn.textContent = '🔍 Highlight Diffs';
+        diffBtn.onclick = function () { highlightMode = (highlightMode === 'diff' ? 'normal' : 'diff'); renderWorkspace(); };
 
         var lintBtn = document.createElement('button');
         lintBtn.type = 'button';
         lintBtn.className = 'tm-pc-btn' + (highlightMode === 'linter' ? ' active' : '');
-        lintBtn.textContent = '🧹 Offences';
-        lintBtn.onclick = function () { highlightMode = (highlightMode === 'linter' ? 'normal' : 'linter'); renderInline(); };
+        lintBtn.textContent = '🧹 Style Offences';
+        lintBtn.onclick = function () { highlightMode = (highlightMode === 'linter' ? 'normal' : 'linter'); renderWorkspace(); };
+
+        var foldPromptsBtn = document.createElement('button');
+        foldPromptsBtn.type = 'button';
+        foldPromptsBtn.className = 'tm-pc-btn' + (promptsFoldedDefault ? ' active' : '');
+        foldPromptsBtn.textContent = promptsFoldedDefault ? '💬 Unfold Prompts' : '💬 Fold Prompts';
+        foldPromptsBtn.onclick = function () {
+          promptsFoldedDefault = !promptsFoldedDefault;
+          promptFoldOverrides = {};
+          renderWorkspace();
+        };
 
         var syncBtn = document.createElement('button');
         syncBtn.type = 'button';
         syncBtn.className = 'tm-pc-btn' + (syncScroll ? ' active' : '');
-        syncBtn.textContent = syncScroll ? '🔗 Sync' : '🔗 Free';
-        syncBtn.onclick = function () { syncScroll = !syncScroll; renderInline(); };
+        syncBtn.textContent = syncScroll ? '🔗 Sync Scroll' : '🔗 Free Scroll';
+        syncBtn.onclick = function () { syncScroll = !syncScroll; renderWorkspace(); };
 
-        var promptBtn = document.createElement('button');
-        promptBtn.type = 'button';
-        promptBtn.className = 'tm-pc-btn' + (showPrompts ? ' active' : '');
-        promptBtn.textContent = '💬 Prompts';
-        promptBtn.onclick = function () { showPrompts = !showPrompts; renderInline(); };
+        var fullBtn = document.createElement('button');
+        fullBtn.type = 'button';
+        fullBtn.className = 'tm-pc-btn' + (fullWidthMode ? ' active' : '');
+        fullBtn.title = 'Toggle full monitor width vs showing TypingMind left sidebar';
+        fullBtn.textContent = fullWidthMode ? '⤡ Show Sidebar' : '⤢ Full Width';
+        fullBtn.onclick = function () { fullWidthMode = !fullWidthMode; renderWorkspace(); };
 
         var closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'tm-pc-btn';
         closeBtn.textContent = '✕ Exit Columns';
-        closeBtn.onclick = function () { closeInlineCompare(blockEl); };
+        closeBtn.onclick = closeCompareWorkspace;
 
         rightGrp.appendChild(diffBtn);
         rightGrp.appendChild(lintBtn);
+        rightGrp.appendChild(foldPromptsBtn);
         rightGrp.appendChild(syncBtn);
-        rightGrp.appendChild(promptBtn);
+        rightGrp.appendChild(fullBtn);
         rightGrp.appendChild(closeBtn);
 
         topbar.appendChild(leftGrp);
         topbar.appendChild(rightGrp);
-        wrap.appendChild(topbar);
+        ws.appendChild(topbar);
 
         var grid = document.createElement('div');
         grid.className = 'tm-pc-grid cols-' + numCols;
 
         var basePageObj = allPages.find(function (p) { return p.pageNumber === colPageNums[baselineColIdx]; }) || allPages[0];
-        var colBodyNodes = [];
+        var colScrollNodes = [];
 
         colPageNums.forEach(function (pgNum, colIdx) {
           var pageObj = allPages.find(function (p) { return p.pageNumber === pgNum; }) || allPages[0];
@@ -965,6 +1097,7 @@
           var col = document.createElement('div');
           col.className = 'tm-pc-col' + (isBase && highlightMode === 'diff' ? ' is-baseline' : '');
 
+          /* Column Header */
           var head = document.createElement('div');
           head.className = 'tm-pc-col-head';
 
@@ -988,7 +1121,7 @@
             if (p.pageNumber === pageObj.pageNumber) opt.selected = true;
             sel.appendChild(opt);
           });
-          sel.onchange = function () { colPageNums[colIdx] = parseInt(sel.value, 10); renderInline(); };
+          sel.onchange = function () { colPageNums[colIdx] = parseInt(sel.value, 10); renderWorkspace(); };
 
           var pNext = document.createElement('button');
           pNext.type = 'button';
@@ -1008,17 +1141,17 @@
             baseBtn.type = 'button';
             baseBtn.className = 'tm-pc-btn' + (isBase ? ' active' : '');
             baseBtn.textContent = isBase ? '★ Base' : 'Set Base';
-            baseBtn.onclick = function () { baselineColIdx = colIdx; renderInline(); };
+            baseBtn.onclick = function () { baselineColIdx = colIdx; renderWorkspace(); };
             actWrap.appendChild(baseBtn);
           }
 
           var switchBtn = document.createElement('button');
           switchBtn.type = 'button';
           switchBtn.className = 'tm-pc-btn emerald';
-          switchBtn.textContent = pageObj.isActive ? '✓ Active' : '✓ Switch';
+          switchBtn.textContent = pageObj.isActive ? '✓ Active' : '✓ Switch Here';
           switchBtn.onclick = function () {
             switchTypingMindToPage(turnIdx, pageObj.pageNumber, function () {
-              closeInlineCompare(blockEl);
+              closeCompareWorkspace();
             });
           };
           actWrap.appendChild(switchBtn);
@@ -1029,9 +1162,7 @@
             delBtn.className = 'tm-pc-btn danger';
             delBtn.title = 'Delete Page ' + pageObj.pageNumber + '/' + allPages.length + ' (prompt + paired answer, requires confirmation)';
             delBtn.textContent = '🗑️';
-            delBtn.onclick = function () {
-              confirmAndDeletePage(turnIdx, pageObj.pageNumber, blockEl);
-            };
+            delBtn.onclick = function () { confirmAndDeletePage(turnIdx, pageObj.pageNumber, blockEl); };
             actWrap.appendChild(delBtn);
           }
 
@@ -1048,28 +1179,35 @@
 
           var wcBadge = document.createElement('span');
           wcBadge.className = 'tm-pc-badge';
-          wcBadge.textContent = pageObj.wordCount + 'w';
+          wcBadge.textContent = pageObj.wordCount + ' words';
           row2.appendChild(wcBadge);
 
           var offBadge = document.createElement('span');
           offBadge.className = 'tm-pc-badge' + (scanInfo.count > 0 ? ' offence' : ' leaf');
-          offBadge.textContent = '🧹 ' + scanInfo.count;
+          offBadge.textContent = '🧹 ' + scanInfo.count + (scanInfo.count === 1 ? ' offence' : ' offences');
           row2.appendChild(offBadge);
 
           var brBadge = document.createElement('span');
           brBadge.className = 'tm-pc-badge ' + (pageObj.downstreamCount > 0 ? 'branch' : 'leaf');
-          brBadge.textContent = pageObj.downstreamCount > 0 ? ('🌿 ' + pageObj.downstreamCount + ' below') : '🍂 Leaf';
+          brBadge.textContent = pageObj.downstreamCount > 0
+            ? ('🌿 ' + pageObj.downstreamCount + ' below')
+            : '🍂 Dead-end';
           row2.appendChild(brBadge);
 
           head.appendChild(row1);
           head.appendChild(row2);
           col.appendChild(head);
 
-          if (showPrompts && pageObj.promptText) {
-            var pBox = document.createElement('div');
-            pBox.className = 'tm-pc-prompt-box';
-            pBox.textContent = 'Prompt: ' + pageObj.promptText;
-            col.appendChild(pBox);
+          /* Full-Thread Scroll Area: Prompt Bubble -> Formatted AI Reply -> All Downstream Turns */
+          var scrollArea = document.createElement('div');
+          scrollArea.className = 'tm-pc-col-scroll';
+
+          if (pageObj.promptText) {
+            scrollArea.appendChild(makePromptBubble(
+              'Prompt (Page ' + pageObj.pageNumber + '/' + allPages.length + ')',
+              pageObj.promptText,
+              'p-' + pageObj.pageNumber + '-root'
+            ));
           }
 
           var bodyEl = document.createElement('div');
@@ -1086,37 +1224,75 @@
               diffSegs = d1.compareSegments.map(function (s) { return { text: s.text, changed: s.changed, isBase: false }; });
             }
           }
-          renderColumnBody(bodyEl, pageObj, highlightMode, diffSegs, scanInfo);
+          renderAiProseBlock(bodyEl, pageObj.assistantText, highlightMode, diffSegs, scanInfo);
+          scrollArea.appendChild(bodyEl);
 
-          bodyEl.addEventListener('scroll', function () {
+          /* Render every downstream follow-up turn along this branch */
+          if (Array.isArray(pageObj.downstreamTurns) && pageObj.downstreamTurns.length > 0) {
+            pageObj.downstreamTurns.forEach(function (dt, dtIdx) {
+              var div = document.createElement('div');
+              div.className = 'tm-pc-turn-divider';
+              if (dt.role === 'user') {
+                div.appendChild(makePromptBubble(
+                  'Follow-up Prompt #' + (Math.floor(dtIdx / 2) + 1) + (dt.siblingCount > 1 ? ' (' + dt.siblingCount + ' pages)' : ''),
+                  dt.text,
+                  'p-' + pageObj.pageNumber + '-dt-' + dtIdx
+                ));
+              } else {
+                if (dt.model) {
+                  var mTag = document.createElement('div');
+                  mTag.style.marginBottom = '6px';
+                  mTag.innerHTML = '<span class="tm-pc-badge model">🤖 ' + dt.model + '</span>';
+                  div.appendChild(mTag);
+                }
+                var dtBody = document.createElement('div');
+                dtBody.className = 'tm-pc-col-body';
+                var dtScan = highlightMode === 'linter' ? scanTextWithStyleEngine(dt.text) : null;
+                renderAiProseBlock(dtBody, dt.text, highlightMode === 'linter' ? 'linter' : 'normal', null, dtScan);
+                div.appendChild(dtBody);
+              }
+              scrollArea.appendChild(div);
+            });
+          }
+
+          scrollArea.addEventListener('scroll', function () {
             if (!syncScroll || isSyncingScroll) return;
-            var maxScroll = bodyEl.scrollHeight - bodyEl.clientHeight;
+            var maxScroll = scrollArea.scrollHeight - scrollArea.clientHeight;
             if (maxScroll <= 0) return;
-            var ratio = bodyEl.scrollTop / maxScroll;
+            var ratio = scrollArea.scrollTop / maxScroll;
             isSyncingScroll = true;
-            colBodyNodes.forEach(function (other) {
-              if (other === bodyEl) return;
+            colScrollNodes.forEach(function (other) {
+              if (other === scrollArea) return;
               var oMax = other.scrollHeight - other.clientHeight;
               if (oMax > 0) other.scrollTop = Math.round(ratio * oMax);
             });
             setTimeout(function () { isSyncingScroll = false; }, 20);
           });
 
-          colBodyNodes.push(bodyEl);
-          col.appendChild(bodyEl);
+          colScrollNodes.push(scrollArea);
+          col.appendChild(scrollArea);
           grid.appendChild(col);
         });
 
-        wrap.appendChild(grid);
+        ws.appendChild(grid);
       }
 
-      renderInline();
+      var onEsc = function (e) {
+        if (e.key === 'Escape' && document.body.contains(ws)) {
+          closeCompareWorkspace();
+          document.removeEventListener('keydown', onEsc);
+        }
+      };
+      document.addEventListener('keydown', onEsc);
+      window.addEventListener('resize', syncWorkspacePosition);
+
+      renderWorkspace();
     });
   }
 
   window.TMPageCompare = {
-    open: openCompareInline,
-    close: closeInlineCompare,
+    open: openCompareWorkspace,
+    close: closeCompareWorkspace,
     confirmAndDeletePage: confirmAndDeletePage,
     restoreLastDeleteBackup: restoreLastDeleteBackup
   };

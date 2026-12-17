@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.1.1';
+  var VERSION = '2.1.2';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -340,7 +340,7 @@
     if (!el || !el.closest) return false;
     return !!el.closest(
       '[data-tm-ui="1"], #' + DOCK_ID + ', #' + PANEL_ID + ', #' + TOAST_ID +
-      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal' +
+      ', #tm-ext-stylelinter-popover, #tm-ext-stylelinter-drawer, #tm-ext-docx-manager-modal, #tm-pc-modal, #tm-pc-workspace' +
       ', #tm-ext-sidedock-ref-panel, #tm-ext-chapters-panel, #tm-ext-reader-panel' +
       ', .tm-pml-v7-row, .tm-tf-header-strip, .tm-bp-turn-bar, .tm-bp-patched-pill, .tm-bp-original-text, .tm-pc-inline-wrap'
     );
