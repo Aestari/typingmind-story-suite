@@ -96,7 +96,12 @@
       '.tm-lab-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 700; background: rgba(255,255,255,0.08); color: #e4e4e7; }',
       '.tm-lab-badge.amber { background: rgba(245,158,11,0.2); color: #fcd34d; border: 1px solid rgba(251,191,36,0.45); }',
       '.tm-lab-badge.sky { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.4); }',
-      '.tm-lab-badge.red { background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid rgba(248,113,113,0.45); }'
+      '.tm-lab-badge.red { background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid rgba(248,113,113,0.45); }',
+      '.tm-lab-badge.emerald { background: rgba(16,185,129,0.18); color: #6ee7b7; border: 1px solid rgba(52,211,153,0.45); }',
+      '.tm-lab-doc-banner { background: #101015; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; padding: 7px 10px; display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; }',
+      '.tm-lab-doc-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; line-height: 1.4; }',
+      '.tm-lab-doc-label { font-weight: 700; color: #a1a1aa; white-space: nowrap; flex-shrink: 0; }',
+      '.tm-lab-doc-title { font-weight: 600; color: #f4f4f5; word-break: break-word; }'
     ].join('\n');
 
     function ensureLabStyle() {
@@ -180,6 +185,25 @@
       return out;
     }
 
+    function expandSlashPhraseVariants(phrase) {
+      var p = cleanQuotedToken(phrase);
+      if (!p) return [];
+      /* Skip template placeholders like "Not X, it was Y", "kept [verb]ing", "still X, still Y" */
+      if (/\[[^\]]+\]|\b[XYZAB]\b(?:\s|,|\.)|\.\.\.|…/.test(p)) return [];
+      /* Split clean word/word variants like "obscene/obscenely" or "despite himself/herself" */
+      var slashMatch = p.match(/^([^/]*?)([A-Za-z']+)[/]([A-Za-z']+)([^/]*)$/);
+      if (slashMatch) {
+        var pre = slashMatch[1] || '';
+        var a = slashMatch[2] || '';
+        var b = slashMatch[3] || '';
+        var post = slashMatch[4] || '';
+        if (a.length >= 2 && b.length >= 2) {
+          return [cleanQuotedToken(pre + a + post), cleanQuotedToken(pre + b + post)].filter(Boolean);
+        }
+      }
+      return [p];
+    }
+
     function extractTier1RulesFromDocs(sysText, guideText) {
       var sources = [];
       if (guideText && guideText.trim()) sources.push({ type: 'guideline', text: guideText });
@@ -188,6 +212,14 @@
 
       var activeAgKey = (typeof engine.getActiveAgentKey === 'function') ? engine.getActiveAgentKey() : '';
       var activeAgLabel = state.detectedAgentLabel || '';
+
+      /* Auto-clean known false positives from older "cut-off" bug ("Urgh", "Ngh") */
+      state.sysExtractedRules = (state.sysExtractedRules || []).filter(function (r) {
+        if (!r) return false;
+        if (/^Avoid "(?:Urgh|Ngh)"$/i.test(r.name || '') && /cut-off sounds/i.test(r.guidance || '')) return false;
+        return true;
+      });
+
       var existingNorms = {};
       (state.sysExtractedRules || []).forEach(function (r) {
         if (!r || !r.regexSource) return;
@@ -196,74 +228,157 @@
       });
 
       var added = 0;
-      var negRx = /\b(?:never|avoid|do not|don't|forbid|forbidden|ban|banned|prohibited|must not|shall not|eliminate|cut|\bnot)\b([^.\n;]{3,180})/gi;
+      /* Careful negative-directive matcher: NEVER triggers on "cut-off", includes "minimize", ignores "not only/merely/just" */
+      var negRx = /\b(?:never|avoid|do not|don't|forbid|forbidden|ban|banned|prohibited|must not|shall not|eliminate|minimize|cut\s+(?:out|all|these|generic)|not)\b([^.\n;]{2,220})/gi;
       var quotedRx = /["“]([^"”\n]{2,65})["”]/g;
+      var STOP_WORDS_RX = /^(?:the|and|for|with|that|this|from|into|not|yes|no|use|or|as|in|on|to|of|a|an|it|is|was|be|are|lesser|more|less)$/i;
+
+      function pushExtractedPhrase(rawPhrase, srcType, lineIdx, trimmedLine, capInfo, excludePhrases, isContextualLine) {
+        var variants = expandSlashPhraseVariants(rawPhrase);
+        variants.forEach(function (phrase) {
+          if (added >= 120) return;
+          if (!phrase || phrase.length < 2 || phrase.length > 60) return;
+          if (STOP_WORDS_RX.test(phrase)) return;
+          /* Skip ultra-generic 2-letter tokens unless explicitly meaningful */
+          if (phrase.length === 2 && !/^(?:ok|oh)$/i.test(phrase)) return;
+
+          var rxSrc = '\\b' + escapeRx(phrase).replace(/\s+/g, '\\s+') + '\\b';
+          var normKey = rxSrc.toLowerCase();
+          if (existingNorms[normKey]) return;
+          existingNorms[normKey] = true;
+
+          var rxObj = null;
+          try { rxObj = new RegExp(rxSrc, 'gi'); } catch (e) { rxObj = null; }
+          if (!rxObj) return;
+
+          var ruleMode = capInfo ? 'cap' : (isContextualLine ? 'contextual' : 'hard');
+          var ruleId = (srcType === 'guideline' ? 'guidedont-' : 'sysdont-') + Date.now() + '-' + lineIdx + '-' + added;
+          state.sysExtractedRules.push({
+            id: ruleId,
+            name: (capInfo ? 'Overuse: "' : 'Avoid "') + phrase + '"',
+            category: 'System / Guidelines',
+            origin: srcType === 'guideline' ? 'guideline' : 'system',
+            docSource: srcType,
+            agentKey: activeAgKey,
+            agentLabel: activeAgLabel,
+            tier: 1,
+            mode: ruleMode,
+            minPerParagraph: capInfo ? (capInfo.minPerParagraph || 0) : 0,
+            minPerReply: capInfo ? (capInfo.minPerReply || 0) : 0,
+            excludePhrases: (excludePhrases || []).slice(),
+            regexSource: rxSrc,
+            regexFlags: 'gi',
+            regex: rxObj,
+            guidance: trimmedLine.slice(0, 220)
+          });
+          added++;
+        });
+      }
 
       sources.forEach(function (src) {
         var lines = src.text.split(/\r?\n/);
+        var sectionProhibition = null; /* { contextual: bool, capInfo: obj|null, heading: string } */
+
         lines.forEach(function (line, lineIdx) {
+          if (added >= 120) return;
           var trimmed = line.trim();
-          if (!trimmed || trimmed.length < 8) return;
+          if (!trimmed) {
+            /* Keep sectionProhibition across single blank lines only if it was an ALL-CAPS / heading block, otherwise clear on non-bullet later */
+            return;
+          }
+          if (/^[=\-_]{4,}$/.test(trimmed)) {
+            sectionProhibition = null;
+            return;
+          }
 
-          var capInfo = parseLineFrequencyCap(trimmed);
+          /* Skip positive example / vocabulary palette lines so we NEVER ban good terms or valid character sounds */
+          if (/^(?:correct|strong|good|example\s*structure|implementation|rotate\s+between|for\s+flesh|for\s+arousal|for\s+transformation|clinical\s+precision|crude\s+directness|literary\s+elevation|playful\/sensual|dialogue\s+naturalism|when\s+to\s+use|mandatory\s+constraints|word\s+choice\s+tests|rhythm\s+patterns)\s*[:—-]?/i.test(trimmed)) {
+            sectionProhibition = null;
+            return;
+          }
+          if (/\b(?:characters\s+produce|accepting\s+characters|resistant\s+characters)\b/i.test(trimmed) && !/\b(?:never|avoid|prohibited|forbid|ban)\b/i.test(trimmed)) {
+            return;
+          }
+
+          /* Detect Major Headings & Prohibition Section Headers */
+          var isMarkdownHeading = /^#{1,4}\s+/.test(trimmed);
+          var isProhibitionHeader =
+            /^(?:\*\*|#{1,4}\s*)?(?:prohibited|avoid|never\s+use|restricted\s+intensity|empty\s+abstractions|rhetorical\s+timing|identity\s+commentary|action\s+telegraphing|redundant\s+state-listing|non-resistant\s+implementation)[^.\n]{0,110}(?:\*\*)?:?$/i.test(trimmed) ||
+            /\((?:prohibited|ai\s+crutches|ai\s+failure\s+patterns[^)]*)\)\s*:?$/i.test(trimmed) ||
+            /\b(?:following\s+are\s+prohibited|prohibited\s+constructions|prohibited\s+formulas|prohibited\s+metaphor\s+defaults|prohibited\s+narrative\s+interruptions|avoid\s+any\s+phrasing\s+that)\b[^.\n]{0,80}:$/i.test(trimmed);
+
+          if (isProhibitionHeader) {
+            var hCap = parseLineFrequencyCap(trimmed);
+            var hCtx = /\b(?:non-resistant|when\s+prompt|contextual|unless|metaphor\s+defaults|once\s+per\s+500)\b/i.test(trimmed);
+            sectionProhibition = { heading: trimmed, capInfo: hCap, contextual: hCtx };
+            /* Fall through in case the heading line itself also contains inline quoted phrases */
+          } else if (isMarkdownHeading || (/^[A-Z][A-Z0-9\s\-\/()]{6,}:?$/.test(trimmed) && !/prohibit|avoid|never|ban|forbid/i.test(trimmed))) {
+            sectionProhibition = null;
+          }
+
+          if (trimmed.length < 6) return;
+
+          var capInfo = parseLineFrequencyCap(trimmed) || (sectionProhibition ? sectionProhibition.capInfo : null);
           var excludePhrases = extractExceptionPhrasesFromLine(trimmed);
-          var isContextualLine = excludePhrases.length > 0 || /\b(?:while change is ongoing|as thoughtful retrospection|when narrator|reserve for|contextual)\b/i.test(trimmed);
+          var isContextualLine = excludePhrases.length > 0 ||
+            (sectionProhibition && sectionProhibition.contextual) ||
+            /\b(?:while\s+change\s+is\s+ongoing|as\s+thoughtful\s+retrospection|when\s+narrator|reserve\s+for|contextual|unless\s+literal|unless\s+setting|unless\s+water|unless\s+fire)\b/i.test(trimmed);
 
-          negRx.lastIndex = 0;
-          var nm;
-          while ((nm = negRx.exec(trimmed)) !== null) {
-            var rawClause = (nm[1] || '').trim();
-            if (!rawClause) continue;
+          /* 1. Catch explicit unquoted name bans: "Do not use the name Marcus" / "Never use the name Elena" */
+          var nameBanMatch = trimmed.match(/\b(?:do not|don't|never|avoid)\s+use\s+(?:the\s+)?names?\s+([A-Z][a-z]{2,20})\b/);
+          if (nameBanMatch && nameBanMatch[1]) {
+            pushExtractedPhrase(nameBanMatch[1], src.type, lineIdx, trimmed, null, [], false);
+          }
 
-            /* CRITICAL: Cut clause BEFORE approved-replacement / exception markers so "—use 'pulsed'" or "Reserve for 'Oh God'" is NEVER banned! */
-            var stopIdx = rawClause.search(/(?:—|--|\s-\s)\s*use\b|\b(?:use\s+["“]|replace\s+with|instead\s+of\b|instead\s*[:,]|prefer\b|reserve\s+for\b|except\b|e\.g\.\s+good)/i);
-            var bannedClause = stopIdx !== -1 ? rawClause.slice(0, stopIdx) : rawClause;
-            if (!bannedClause.trim()) continue;
-
+          /* 2. If inside a Prohibition Section and this is a bullet / "Wrong:" / "Prohibited:" line, extract ALL banned quoted phrases BEFORE any replacement arrow! */
+          var isBulletLine = /^[-*•]\s+/.test(trimmed);
+          var isWrongLine = /^(?:wrong|weak|prohibited)\s*:/i.test(trimmed);
+          var matchedBySection = false;
+          if ((sectionProhibition && isBulletLine) || isWrongLine) {
+            var stopIdxSec = trimmed.search(/(?:→|->|(?:—|--|\s-\s)\s*use\b|\b(?:use\s+["“]|replace\s+with|instead\s*[:,]|prefer\b|reserve\s+for\b|except\b|correct\s*:|strong\s*:))/i);
+            var bannedSide = stopIdxSec !== -1 ? trimmed.slice(0, stopIdxSec) : trimmed;
+            /* For "Wrong:" / "Weak:" only extract short specific phrases (<= 45 chars), not full multi-sentence story examples */
+            var maxLenHere = isWrongLine ? 42 : 60;
             quotedRx.lastIndex = 0;
-            var qm;
-            while ((qm = quotedRx.exec(bannedClause)) !== null) {
-              var phrase = cleanQuotedToken(qm[1]);
-              if (phrase.length < 2 || phrase.length > 60) continue;
-              if (/^(?:the|and|for|with|that|this|from|into|not|yes|no|use|or|as|in|on|to|of|a|an)$/i.test(phrase)) continue;
+            var qSec;
+            while ((qSec = quotedRx.exec(bannedSide)) !== null) {
+              var candSec = cleanQuotedToken(qSec[1]);
+              if (candSec.length >= 2 && candSec.length <= maxLenHere) {
+                pushExtractedPhrase(candSec, src.type, lineIdx, trimmed, capInfo, excludePhrases, isContextualLine);
+                matchedBySection = true;
+              }
+            }
+          }
 
-              var rxSrc = '\\b' + escapeRx(phrase).replace(/\s+/g, '\\s+') + '\\b';
-              var normKey = rxSrc.toLowerCase();
-              if (existingNorms[normKey]) continue;
-              existingNorms[normKey] = true;
+          /* 3. Standard inline negative-directive extraction ("Avoid ...", "Never ...", "Minimize ...", "Not '...' — use ...") */
+          if (!matchedBySection) {
+            negRx.lastIndex = 0;
+            var nm;
+            while ((nm = negRx.exec(trimmed)) !== null) {
+              var triggerWord = (nm[0] || '').toLowerCase();
+              var rawClause = (nm[1] || '').trim();
+              if (!rawClause) continue;
+              /* Guard against non-prohibition "not" idioms ("not only", "not merely", "not just", "not compete", "not cause") */
+              if (triggerWord.indexOf('not ') === 0 && /^(?:only|merely|just|compete|cause|necessarily|assume|require|replace|better|worse|the\s+same)\b/i.test(rawClause)) {
+                continue;
+              }
 
-              var ruleId = (src.type === 'guideline' ? 'guidedont-' : 'sysdont-') + Date.now() + '-' + lineIdx + '-' + added;
-              var rxObj = null;
-              try { rxObj = new RegExp(rxSrc, 'gi'); } catch (e) { rxObj = null; }
-              if (!rxObj) continue;
+              /* CRITICAL: Cut clause BEFORE approved-replacement / exception markers so "—use 'pulsed'" or "Reserve for 'Oh God'" is NEVER banned! */
+              var stopIdx = rawClause.search(/(?:→|->|(?:—|--|\s-\s)\s*use\b|\b(?:use\s+["“]|replace\s+with|instead\s+of\b|instead\s*[:,]|prefer\b|reserve\s+for\b|except\b|e\.g\.\s+good|correct\s*:|strong\s*:))/i);
+              var bannedClause = stopIdx !== -1 ? rawClause.slice(0, stopIdx) : rawClause;
+              if (!bannedClause.trim()) continue;
 
-              var ruleMode = capInfo ? 'cap' : (isContextualLine ? 'contextual' : 'hard');
-              state.sysExtractedRules.push({
-                id: ruleId,
-                name: (capInfo ? 'Overuse: "' : 'Avoid "') + phrase + '"',
-                category: 'System / Guidelines',
-                origin: src.type === 'guideline' ? 'guideline' : 'system',
-                docSource: src.type,
-                agentKey: activeAgKey,
-                agentLabel: activeAgLabel,
-                tier: 1,
-                mode: ruleMode,
-                minPerParagraph: capInfo ? (capInfo.minPerParagraph || 0) : 0,
-                minPerReply: capInfo ? (capInfo.minPerReply || 0) : 0,
-                excludePhrases: excludePhrases.slice(),
-                regexSource: rxSrc,
-                regexFlags: 'gi',
-                regex: rxObj,
-                guidance: trimmed.slice(0, 200)
-              });
-              added++;
-              if (added >= 60) return;
+              quotedRx.lastIndex = 0;
+              var qm;
+              while ((qm = quotedRx.exec(bannedClause)) !== null) {
+                pushExtractedPhrase(qm[1], src.type, lineIdx, trimmed, capInfo, excludePhrases, isContextualLine);
+              }
             }
           }
         });
       });
 
-      if (added > 0) {
+      if (added > 0 || state.sysExtractedRules) {
         engine.invalidateScanCache();
         engine.saveAllState();
         engine.renderAllTargets(true);
@@ -960,17 +1075,19 @@
             })
           ]);
 
+          var sysFullTitle = state.detectedSystemTitle || (engine.extractDocTitleFromText ? engine.extractDocTitleFromText(sysT, 'System Instructions') : 'System Instructions');
+          var guideFullTitle = state.detectedGuidelineDocName || (guideT && engine.extractDocTitleFromText ? engine.extractDocTitleFromText(guideT, 'Guidelines Doc') : 'Not detected locally');
           var tabs = el(document, 'div', { class: 'tm-lab-tabs' }, [
             el(document, 'button', {
               type: 'button',
               class: 'tm-lab-tab' + (docTab === 'system' ? ' active' : ''),
-              text: '📜 System Instructions (' + (sysT ? sysT.length.toLocaleString() : 0) + ' chars)',
+              text: '📜 System: ' + sysFullTitle + ' (' + (sysT ? sysT.length.toLocaleString() : 0) + ' chars)',
               onclick: function () { docInspectorWin._docTab = 'system'; renderInteractiveDocInspector(); }
             }),
             el(document, 'button', {
               type: 'button',
               class: 'tm-lab-tab' + (docTab === 'guideline' ? ' active' : ''),
-              text: '📄 Guidelines Doc' + (state.detectedGuidelineDocName ? ' — ' + state.detectedGuidelineDocName : '') + ' (' + (guideT ? guideT.length.toLocaleString() : 0) + ' chars)',
+              text: '📄 Guidelines: ' + guideFullTitle + ' (' + (guideT ? guideT.length.toLocaleString() : 0) + ' chars)',
               onclick: function () { docInspectorWin._docTab = 'guideline'; renderInteractiveDocInspector(); }
             })
           ]);
@@ -1150,12 +1267,55 @@
       if (labState.rulebookTier === '1') {
         var guideCard = el(document, 'div', { class: 'tm-lab-card t1' });
         guideCard.appendChild(el(document, 'div', { class: 'tm-lab-row' }, [
-          el(document, 'strong', { style: { fontSize: '12.5px' }, text: '🔴 Agent Baseline: System Instructions & Guidelines' }),
-          el(document, 'span', { class: 'tm-lab-badge sky', text: state.detectedGuidelineDocName ? ('📄 ' + state.detectedGuidelineDocName) : 'Auto-detecting from Agent' })
+          el(document, 'strong', { style: { fontSize: '12.5px' }, text: '🔴 Agent Baseline: System Instructions & Guidelines' })
         ]));
+
+        /* Full, untruncated 2-line baseline banner showing BOTH System Instructions & Guidelines titles at a glance */
+        var sysTitleEl = el(document, 'span', { class: 'tm-lab-doc-title', text: state.detectedSystemTitle || 'Detecting Agent System Instructions...' });
+        var sysMetaEl = el(document, 'span', { class: 'tm-lab-badge', text: state.savedSystemText ? (state.savedSystemText.length.toLocaleString() + ' chars') : 'Checking...' });
+        var guideTitleEl = el(document, 'span', { class: 'tm-lab-doc-title', text: state.detectedGuidelineDocName || 'Checking Agent Knowledge...' });
+        var guideSrcBadge = el(document, 'span', {
+          class: 'tm-lab-badge ' + (state.detectedGuidelineSource === 'agent' ? 'emerald' : (state.detectedGuidelineSource === 'manual' ? 'amber' : '')),
+          text: state.detectedGuidelineSource === 'agent'
+            ? 'Agent Knowledge'
+            : (state.detectedGuidelineSource === 'manual' ? 'Manual Override' : 'Checking...')
+        });
+
+        var docBanner = el(document, 'div', { class: 'tm-lab-doc-banner' }, [
+          el(document, 'div', { class: 'tm-lab-doc-row' }, [
+            el(document, 'span', { class: 'tm-lab-doc-label', text: '📜 System Instructions:' }),
+            sysTitleEl,
+            sysMetaEl
+          ]),
+          el(document, 'div', { class: 'tm-lab-doc-row' }, [
+            el(document, 'span', { class: 'tm-lab-doc-label', text: '📄 Guidelines Document:' }),
+            guideTitleEl,
+            guideSrcBadge
+          ])
+        ]);
+        guideCard.appendChild(docBanner);
+
+        /* Refresh banner live from TypingMind store */
+        engine.getEffectiveSystemAndGuidelines(function (sysT, guideT) {
+          var sysFull = state.detectedSystemTitle || (engine.extractDocTitleFromText ? engine.extractDocTitleFromText(sysT, 'None detected') : 'None detected');
+          sysTitleEl.textContent = sysT ? sysFull : '(No System Instructions detected for this chat)';
+          sysMetaEl.textContent = sysT ? (sysT.length.toLocaleString() + ' chars • Agent') : '0 chars';
+
+          if (guideT && guideT.trim()) {
+            guideTitleEl.textContent = state.detectedGuidelineDocName || (engine.extractDocTitleFromText ? engine.extractDocTitleFromText(guideT, 'Guidelines Doc') : 'Guidelines Doc');
+            var kbStr = (guideT.length / 1024).toFixed(1) + ' KB • ';
+            guideSrcBadge.className = 'tm-lab-badge ' + (state.detectedGuidelineSource === 'agent' ? 'emerald' : 'amber');
+            guideSrcBadge.textContent = kbStr + (state.detectedGuidelineSource === 'agent' ? 'Agent Knowledge' : 'Manual Override');
+          } else {
+            guideTitleEl.textContent = '(Not found locally — TypingMind may store Agent Knowledge cloud-only)';
+            guideSrcBadge.className = 'tm-lab-badge';
+            guideSrcBadge.textContent = 'Not local';
+          }
+        });
+
         guideCard.appendChild(el(document, 'div', {
           class: 'tm-lab-muted',
-          text: 'Tier 1 rules are saved per Agent so each Agent keeps its own custom ruleset across model switches. Open the full Interactive Doc Inspector to view highlighted rules or highlight new lines yourself.'
+          text: 'Tier 1 rules stay locked per Agent across model switches. Use the Interactive Doc Inspector to inspect highlighted lines or hand-pick new rules.'
         }));
 
         var t1Btns = el(document, 'div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
@@ -1302,7 +1462,40 @@
           var statusLine = el(document, 'div', { class: 'tm-lab-muted', text: 'Inspecting TypingMind System Instructions & Knowledge Base...' });
           var sysPre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 4, readOnly: true, value: '' });
           var guidePre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 4, readOnly: true, value: '' });
-          prevWrap.appendChild(statusLine);
+          var diagBox = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 5, readOnly: true, style: { display: 'none', fontSize: '10.5px' }, value: '' });
+          var diagCopyBtn = el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm primary',
+            style: { display: 'none' },
+            text: '📋 Copy Metadata',
+            onclick: function () {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(diagBox.value).then(function () {
+                  diagCopyBtn.textContent = '✅ Copied!';
+                  setTimeout(function () { diagCopyBtn.textContent = '📋 Copy Metadata'; }, 1600);
+                }).catch(function () { diagBox.select(); document.execCommand('copy'); });
+              } else { diagBox.select(); document.execCommand('copy'); }
+            }
+          });
+          var diagBtn = el(document, 'button', {
+            type: 'button',
+            class: 'tm-lab-btn sm',
+            title: 'Read-only metadata check (zero story text) — shows where TypingMind stores your Agent Knowledge Documents',
+            text: '🔍 Check Agent Storage',
+            onclick: function () {
+              diagBox.style.display = 'block';
+              diagCopyBtn.style.display = 'inline-flex';
+              diagBox.value = 'Inspecting Agent metadata (read-only, zero story text)...';
+              engine.inspectTypingMindStore(function (info) {
+                diagBox.value = JSON.stringify((info && info.storageDiagnostic) || state.lastStorageDiagnostic || { note: 'No agent metadata found' }, null, 2);
+              }, true);
+            }
+          });
+          prevWrap.appendChild(el(document, 'div', { class: 'tm-lab-row' }, [
+            statusLine,
+            el(document, 'div', { style: { display: 'flex', gap: '5px' } }, [diagBtn, diagCopyBtn])
+          ]));
+          prevWrap.appendChild(diagBox);
           prevWrap.appendChild(el(document, 'strong', { style: { fontSize: '11px', color: '#c4b5fd' }, text: 'Detected Agent System Instructions:' }));
           prevWrap.appendChild(sysPre);
           prevWrap.appendChild(el(document, 'strong', { style: { fontSize: '11px', color: '#7dd3fc' }, text: 'Detected Guidelines / Knowledge Base Doc:' }));
@@ -1314,9 +1507,9 @@
               statusLine.textContent =
                 'Agent: ' + (info.agentName || state.detectedAgentLabel || 'Unknown') +
                 ' • System: ' + (sysT ? sysT.length.toLocaleString() + ' chars' : 'none') +
-                ' • Guidelines: ' + (guideT ? guideT.length.toLocaleString() + ' chars' + (info.knowledgeDocName || state.detectedGuidelineDocName ? (' (' + (info.knowledgeDocName || state.detectedGuidelineDocName) + ')') : '') : 'not found locally in browser storage — use Manual Override above if stored cloud-only');
+                ' • Guidelines: ' + (guideT ? guideT.length.toLocaleString() + ' chars' + (info.knowledgeDocName || state.detectedGuidelineDocName ? (' (' + (info.knowledgeDocName || state.detectedGuidelineDocName) + ')') : '') : 'not found locally — click "🔍 Check Agent Storage" or use Manual Override');
               sysPre.value = sysT || '(No System Instructions detected for this chat)';
-              guidePre.value = guideT || '(No local Guidelines document found in browser storage — if TypingMind stores Agent Knowledge files cloud-only, open "⚙️ Manual Override Guidelines" above to link your .txt file once!)';
+              guidePre.value = guideT || '(No local Guidelines document found in browser storage — click "🔍 Check Agent Storage" to check where TypingMind stores Agent Documents, or open "⚙️ Manual Override Guidelines" above to link your .txt file once!)';
             });
           }, true);
         }

@@ -358,10 +358,14 @@
     winCols: loadState('winCols', 'auto'),
     activeTab: 'linter',
     catcherTierFilter: 'all', // 'all' | '1' | '2' | '3'
+    catcherSortMode: loadJSON('tm_style_catcher_sort_v1', 'severity'), // 'severity' | 'tier'
     savedSystemText: '',
     savedGuidelinesText: '',
     detectedAgentLabel: '',
+    detectedSystemTitle: '',
     detectedGuidelineDocName: '',
+    detectedGuidelineSource: 'none', // 'agent' | 'manual' | 'none'
+    lastStorageDiagnostic: null,
     savedGuidelinesLibrary: [],
     idbLoadedReady: false
   };
@@ -581,6 +585,42 @@
     if (tier === 1) return { num: 1, short: '🔴 T1', label: 'T1: Guidelines', cls: 'tm-sl-tier-1' };
     if (tier === 2) return { num: 2, short: '🟠 T2', label: 'T2: Frequent', cls: 'tm-sl-tier-2' };
     return { num: 3, short: '🟡 T3', label: 'T3: Flagged', cls: 'tm-sl-tier-3' };
+  }
+
+  function extractDocTitleFromText(text, fallback) {
+    var raw = String(text || '').trim();
+    if (!raw) return fallback || '';
+    var lines = raw.split(/\r?\n/);
+    for (var i = 0; i < Math.min(lines.length, 8); i++) {
+      var l = lines[i].trim();
+      if (!l || /^[=\-_]{4,}$/.test(l)) continue;
+      var cleaned = l.replace(/^#+\s*/, '').replace(/^\*\*|\*\*$/g, '').trim();
+      if (cleaned.length >= 4 && cleaned.length <= 130) return cleaned;
+    }
+    return fallback || '';
+  }
+
+  function computeOffenceSeverity(off) {
+    if (!off) return { rank: 2, key: 'prohibited', badge: '🚫 Prohibited', cls: 'tm-sl-sev-hard' };
+    var tier = getOffenceTier(off);
+    var mode = off.ruleMode || '';
+    /* 1. Personal Grievances / Custom Explicit Flags (Tier 3 Not This, user custom rules like "wetness", or personal hard watchlist flags) */
+    if (off.origin === 'custom' || (off.origin === 'watchlist' && (tier === 3 || (mode !== 'cap' && mode !== 'contextual')))) {
+      return { rank: 1, key: 'personal', badge: '⭐ Personal', cls: 'tm-sl-sev-personal' };
+    }
+    /* 2. Hard Bans / Prohibited Rules / Double Offences */
+    if (off.isDoubleOffence || mode === 'hard' || (!mode && off.origin !== 'watchlist' && tier <= 2)) {
+      return { rank: 2, key: 'prohibited', badge: '🚫 Prohibited', cls: 'tm-sl-sev-hard' };
+    }
+    /* 3. Overuse / Frequency Caps */
+    if (mode === 'cap') {
+      return { rank: 3, key: 'overuse', badge: '📊 Overuse', cls: 'tm-sl-sev-cap' };
+    }
+    /* 4. Contextual / Lesser "Avoid" Rules */
+    if (mode === 'contextual') {
+      return { rank: 4, key: 'contextual', badge: '🎭 Contextual', cls: 'tm-sl-sev-ctx' };
+    }
+    return { rank: 2, key: 'prohibited', badge: '🚫 Prohibited', cls: 'tm-sl-sev-hard' };
   }
 
   function setWatchlistItemTier(itemId, newTier) {
@@ -941,6 +981,10 @@
     '.tm-sl-tier-1 { padding: 2px 6px; border-radius: 5px; background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(248, 113, 113, 0.55); color: #fca5a5; font-size: 9.5px; font-weight: 700; }',
     '.tm-sl-tier-2 { padding: 2px 6px; border-radius: 5px; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(251, 191, 36, 0.55); color: #fcd34d; font-size: 9.5px; font-weight: 700; }',
     '.tm-sl-tier-3 { padding: 2px 6px; border-radius: 5px; background: rgba(234, 179, 8, 0.16); border: 1px solid rgba(250, 204, 21, 0.48); color: #fef08a; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-sev-personal { padding: 2px 6px; border-radius: 5px; background: rgba(250, 204, 21, 0.22); border: 1px solid rgba(250, 204, 21, 0.55); color: #fef08a; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-sev-hard { padding: 2px 6px; border-radius: 5px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(248, 113, 113, 0.48); color: #fca5a5; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-sev-cap { padding: 2px 6px; border-radius: 5px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #7dd3fc; font-size: 9.5px; font-weight: 700; }',
+    '.tm-sl-sev-ctx { padding: 2px 6px; border-radius: 5px; background: rgba(161, 161, 170, 0.14); border: 1px solid rgba(161, 161, 170, 0.36); color: #d4d4d8; font-size: 9.5px; font-weight: 600; }',
     '.tm-sl-item.tier-1 { border-left: 3px solid #f87171; }',
     '.tm-sl-item.tier-2 { border-left: 3px solid #f59e0b; }',
     '.tm-sl-item.tier-3 { border-left: 3px solid #eab308; }',
@@ -1495,20 +1539,59 @@
       if (matchedAgent) {
         result.agentName = matchedAgent.title || matchedAgent.name || visibleAgentName || 'Assigned Agent';
         result.systemInstruction = extractLongestPromptFromObject(matchedAgent);
-        collectDocsArray(
-          matchedAgent.documents ||
-          matchedAgent.knowledge ||
-          matchedAgent.files ||
-          matchedAgent.trainingFiles ||
-          matchedAgent.trainingData ||
-          matchedAgent.trainingDataIds ||
-          matchedAgent.knowledgeBase ||
-          matchedAgent.knowledgeBaseIds ||
-          matchedAgent.kbIds ||
-          matchedAgent.documentIds ||
+        [
+          matchedAgent.documents,
+          matchedAgent.documentIDs,
+          matchedAgent.documentIds,
+          matchedAgent.knowledge,
+          matchedAgent.knowledgeDocs,
+          matchedAgent.knowledgeDocuments,
+          matchedAgent.knowledgeFiles,
+          matchedAgent.files,
+          matchedAgent.contextFiles,
+          matchedAgent.attachedFiles,
+          matchedAgent.attachments,
+          matchedAgent.trainingFiles,
+          matchedAgent.trainingData,
+          matchedAgent.trainingDataIds,
+          matchedAgent.knowledgeBase,
+          matchedAgent.knowledgeBaseIds,
+          matchedAgent.kbIds,
           matchedAgent.linkedDocuments
-        );
+        ].forEach(function (arr) { if (arr) collectDocsArray(arr); });
       }
+
+      /* Build read-only metadata diagnostic (zero story text!) so user can inspect where Agent Knowledge docs live */
+      var agentFieldShapes = {};
+      if (matchedAgent && typeof matchedAgent === 'object') {
+        Object.keys(matchedAgent).forEach(function (ak) {
+          var av = matchedAgent[ak];
+          if (av === null || av === undefined) { agentFieldShapes[ak] = String(av); }
+          else if (typeof av === 'string') { agentFieldShapes[ak] = 'str(' + av.length + ')'; }
+          else if (Array.isArray(av)) {
+            var sampleMeta = av.slice(0, 3).map(function (it) {
+              if (it && typeof it === 'object') {
+                return { keys: Object.keys(it).slice(0, 12), name: it.name || it.fileName || it.title || it.id || '' };
+              }
+              return typeof it === 'string' ? it.slice(0, 60) : typeof it;
+            });
+            agentFieldShapes[ak] = { type: 'Array(' + av.length + ')', sample: sampleMeta };
+          } else if (typeof av === 'object') {
+            agentFieldShapes[ak] = 'Obj(' + Object.keys(av).slice(0, 10).join(', ') + ')';
+          } else {
+            agentFieldShapes[ak] = typeof av + ':' + String(av);
+          }
+        });
+      }
+      result.storageDiagnostic = {
+        agentName: result.agentName || visibleAgentName || '(not matched)',
+        activeChatId: result.activeChatId || '(unknown)',
+        agentFieldShapes: agentFieldShapes,
+        localIndexedDocsFound: allLargeDocs.map(function (d) {
+          return { id: String(d.id || '').slice(0, 48), name: d.name, chars: (d.text || '').length };
+        }).slice(0, 30)
+      };
+      state.lastStorageDiagnostic = result.storageDiagnostic;
 
       if (activeChatObj) {
         if (!result.systemInstruction) {
@@ -1547,9 +1630,22 @@
       inspectTypingMindStore(function (info) {
         if (info && info.agentName) state.detectedAgentLabel = info.agentName;
         var effSys = (info && info.systemInstruction) ? info.systemInstruction : (state.savedSystemText || '');
-        var effGuide = (info && info.knowledgeText) ? info.knowledgeText : (state.savedGuidelinesText || '');
-        if (info && info.knowledgeText && info.knowledgeDocName) {
-          state.detectedGuidelineDocName = info.knowledgeDocName + ' (Agent Knowledge)';
+        var hasAgentGuide = !!(info && info.knowledgeText && info.knowledgeText.trim());
+        var effGuide = hasAgentGuide ? info.knowledgeText : (state.savedGuidelinesText || '');
+        state.detectedSystemTitle = extractDocTitleFromText(effSys, (info && info.agentName) ? (info.agentName + ' — System Instructions') : 'System Instructions');
+        if (hasAgentGuide) {
+          state.detectedGuidelineSource = 'agent';
+          state.detectedGuidelineDocName = (info.knowledgeDocName || extractDocTitleFromText(effGuide, 'Agent Guidelines Doc'));
+        } else if (effGuide) {
+          state.detectedGuidelineSource = 'manual';
+          if (!state.detectedGuidelineDocName) {
+            state.detectedGuidelineDocName = extractDocTitleFromText(effGuide, 'Manual Override Guidelines');
+          } else {
+            state.detectedGuidelineDocName = state.detectedGuidelineDocName.replace(/\s*\(Agent Knowledge\)\s*$/i, '').trim();
+          }
+        } else {
+          state.detectedGuidelineSource = 'none';
+          state.detectedGuidelineDocName = '';
         }
         if (effSys) state.savedSystemText = effSys;
         callback(effSys, effGuide);
@@ -2054,6 +2150,7 @@
           category: ruleCats[0],
           origin: 'watchlist',
           tier: wlTier,
+          ruleMode: item.mode || 'hard',
           originLabel: wlTier === 2 ? 'T2: Frequent' : 'T3: Flagged',
           conceptGroup: item.conceptGroup || (detectStructuralPattern(item.phrase) === 'negation_triplet' ? 'negation_cadence' : ''),
           title: ruleLabel,
@@ -2080,7 +2177,8 @@
 
         if (rule.minPerParagraph && rule.minPerParagraph > 1) {
           var paraCursor = 0;
-          var paraParts = fullText.split(/(\n{2,})/);
+          /* TypingMind separates paragraphs inside a reply with single \n as well as \n\n — split on ANY line break so Cap: 3+/para checks each individual paragraph! */
+          var paraParts = fullText.split(/(\r?\n+)/);
           for (var pIdx = 0; pIdx < paraParts.length; pIdx++) {
             var segment = paraParts[pIdx];
             if (pIdx % 2 === 0 && segment.trim()) {
@@ -2169,12 +2267,14 @@
             ? (rule.docSource === 'guideline' ? 'T1: Guidelines' : 'T1: System')
             : (origin === 'custom' ? 'T2: Custom' : 'T2: Editorial Habit');
 
+          var inferredMode = rule.mode || ((rule.minPerParagraph > 1 || rule.minPerReply > 1) ? 'cap' : 'hard');
           rawResults.push({
             key: rule.id,
             ruleId: rule.id,
             category: rule.category || rule.name,
             origin: origin,
             tier: rTier,
+            ruleMode: inferredMode,
             originLabel: originLabel,
             conceptGroup: rule.conceptGroup || '',
             title: rule.name || rule.category,
@@ -2277,6 +2377,11 @@
     /* Filter out any rules the user marked "🙈 Fine in This Chat" */
     var dismissedMap = getDismissedMapForCurrentChat();
     var visibleResults = mergedResults.filter(function (r) { return !dismissedMap[r.key]; });
+
+    /* Attach computed severity metadata to every visible offence */
+    visibleResults.forEach(function (r) {
+      r.severity = computeOffenceSeverity(r);
+    });
 
     return { offences: visibleResults, totalTurns: totalTurns };
   }
@@ -2940,6 +3045,29 @@ function stripExistingPatchFromPromptText(text) {
         class: 'tm-sl-mode-btn' + (state.scanScope === 'all' ? ' active' : ''),
         text: 'Full Thread',
         onclick: function () { state.scanScope = 'all'; saveJSON(KEYS.scope, state.scanScope); invalidateScanCache(); renderAllTargets(true); }
+      }),
+      el(doc, 'span', { style: { color: '#52525b', margin: '0 2px' }, text: '|' }),
+      el(doc, 'button', {
+        type: 'button',
+        class: 'tm-sl-mode-btn' + (state.catcherSortMode !== 'tier' ? ' active' : ''),
+        title: 'Default sort: Personal Grievances first → Prohibited / Hard Bans → Overuse Caps → Contextual "Avoid" cautions last',
+        text: '⚡ Severity',
+        onclick: function () {
+          state.catcherSortMode = 'severity';
+          saveJSON('tm_style_catcher_sort_v1', 'severity');
+          renderAllTargets();
+        }
+      }),
+      el(doc, 'button', {
+        type: 'button',
+        class: 'tm-sl-mode-btn' + (state.catcherSortMode === 'tier' ? ' active' : ''),
+        title: 'Group strictly by Tier 1 (Guidelines) → Tier 2 (Frequent) → Tier 3 (Flagged)',
+        text: '🏷️ Tier',
+        onclick: function () {
+          state.catcherSortMode = 'tier';
+          saveJSON('tm_style_catcher_sort_v1', 'tier');
+          renderAllTargets();
+        }
       })
     ];
     if (state.scanScope === 'all' && totalSuperseded > 0) {
@@ -3075,6 +3203,23 @@ function stripExistingPatchFromPromptText(text) {
     var filteredOffences = offences.filter(function (o) {
       if (state.catcherTierFilter === 'all') return true;
       return String(getOffenceTier(o)) === String(state.catcherTierFilter);
+    }).slice();
+
+    filteredOffences.sort(function (a, b) {
+      var sa = (a.severity || computeOffenceSeverity(a)).rank;
+      var sb = (b.severity || computeOffenceSeverity(b)).rank;
+      var ta = getOffenceTier(a);
+      var tb = getOffenceTier(b);
+      if (state.catcherSortMode === 'tier') {
+        if (ta !== tb) return ta - tb;
+        if (sa !== sb) return sa - sb;
+      } else {
+        /* Default: Severity first (⭐ Personal → 🚫 Prohibited → 📊 Overuse → 🎭 Contextual) */
+        if (sa !== sb) return sa - sb;
+        if (!!a.isDoubleOffence !== !!b.isDoubleOffence) return a.isDoubleOffence ? -1 : 1;
+        if (ta !== tb) return ta - tb;
+      }
+      return (b.count || 0) - (a.count || 0);
     });
 
     if (!filteredOffences.length) {
@@ -3126,7 +3271,11 @@ function stripExistingPatchFromPromptText(text) {
 
       var offTier = getOffenceTier(off);
       var tMeta = tierMeta(offTier);
-      var rightBadges = [el(doc, 'span', { class: tMeta.cls, title: off.originLabel || tMeta.label, text: tMeta.short })];
+      var sevMeta = off.severity || computeOffenceSeverity(off);
+      var rightBadges = [
+        el(doc, 'span', { class: sevMeta.cls, title: 'Severity rank: ' + sevMeta.badge, text: sevMeta.badge }),
+        el(doc, 'span', { class: tMeta.cls, title: off.originLabel || tMeta.label, text: tMeta.short })
+      ];
       if (off.isDoubleOffence) {
         rightBadges.push(el(doc, 'span', { class: 'tm-sl-badge-double', text: off.doubleOffenceLabel }));
       }
@@ -4140,6 +4289,8 @@ function stripExistingPatchFromPromptText(text) {
     getWatchlistTier: getWatchlistTier,
     getRuleTier: getRuleTier,
     getOffenceTier: getOffenceTier,
+    extractDocTitleFromText: extractDocTitleFromText,
+    computeOffenceSeverity: computeOffenceSeverity,
     setWatchlistItemTier: setWatchlistItemTier,
     dismissOffenceInCurrentChat: dismissOffenceInCurrentChat,
     restoreDismissedInCurrentChat: restoreDismissedInCurrentChat,

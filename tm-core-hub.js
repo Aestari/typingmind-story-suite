@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.4.1';
+  var VERSION = '2.4.2';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -916,7 +916,14 @@
     '.tm-hub-reload-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; background: rgba(245,158,11,0.14); border: 1px solid rgba(251,191,36,0.45); color: #fde68a; font-size: 11px; font-weight: 600; }',
     '.tm-hub-adv { border-top: 1px solid rgba(255,255,255,0.1); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }',
     '.tm-hub-input { width: 100%; box-sizing: border-box; padding: 5px 7px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: #09090b; color: #e4e4e7; font-size: 11px; }',
-    '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }'
+    '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }',
+    /* Balanced centered reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric left gutter skew) */
+    '@media (max-width: 768px) {',
+    '  .dynamic-chat-content-container { padding-left: 10px !important; padding-right: 10px !important; }',
+    '  [data-element-id="response-block"] { padding-left: 12px !important; padding-right: 12px !important; margin-left: auto !important; margin-right: auto !important; max-width: 100% !important; box-sizing: border-box !important; }',
+    '  [data-element-id="response-block"]:has(> div.absolute) { padding-top: 38px !important; }',
+    '  [data-element-id="response-block"] > div.absolute { left: 12px !important; top: 6px !important; transform: scale(0.84); transform-origin: top left; }',
+    '}'
   ].join('\n');
 
   function ensureHubStyle() {
