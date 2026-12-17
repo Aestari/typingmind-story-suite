@@ -21,7 +21,9 @@
   var PANEL_ID = 'tm-core-hub-panel';
   var TOAST_ID = 'tm-core-hub-toast';
 
-  /* Capture base URL from the script tag that loaded tm-core-hub.js */
+  var DEFAULT_BASE_URL = 'https://cdn.jsdelivr.net/gh/Aestari/typingmind-story-suite@main/';
+
+  /* Capture base URL from the script tag that loaded tm-core-hub.js (with safe fallback if TypingMind runs it inline) */
   var DETECTED_BASE_URL = (function () {
     try {
       var cur = document.currentScript;
@@ -36,7 +38,7 @@
         }
       }
     } catch (e) {}
-    return '';
+    return DEFAULT_BASE_URL;
   })();
 
   function isMobileDevice() {
