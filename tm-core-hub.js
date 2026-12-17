@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.0.0';
+  var VERSION = '2.0.1';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
@@ -22,7 +22,7 @@
   var PANEL_ID = 'tm-core-hub-panel';
   var TOAST_ID = 'tm-core-hub-toast';
 
-  var DEFAULT_BASE_URL = 'https://cdn.jsdelivr.net/gh/Aestari/typingmind-story-suite@main/';
+  var DEFAULT_BASE_URL = 'https://aestari.github.io/typingmind-story-suite/';
 
   /* Capture base URL from the script tag that loaded tm-core-hub.js (with safe fallback if TypingMind runs it inline) */
   var DETECTED_BASE_URL = (function () {
@@ -635,12 +635,15 @@
   }
 
   function resolveModuleUrl(meta) {
+    var rawUrl;
     if (config.customModuleUrls && config.customModuleUrls[meta.bundle]) {
-      return config.customModuleUrls[meta.bundle];
+      rawUrl = config.customModuleUrls[meta.bundle];
+    } else {
+      var base = resolveBaseUrl();
+      rawUrl = base ? (base + meta.file) : meta.file;
     }
-    var base = resolveBaseUrl();
-    if (!base) return meta.file;
-    return base + meta.file;
+    var sep = rawUrl.indexOf('?') === -1 ? '?' : '&';
+    return rawUrl + sep + 'v=' + encodeURIComponent(VERSION);
   }
 
   function loadBundle(bundleKey) {
