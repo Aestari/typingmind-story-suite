@@ -22,10 +22,15 @@
   var activeTurnIdx = 1;
   var totalPages = 2;
   var numCols = 2; // 2 or 3
-  var linkedMode = true; // true = consecutive pages + big far-edge arrows; false = independent
+  var linkedMode = true; // true = consecutive pages + locked column arrows + big far-edge arrows
+  var diffMode = false; // live sentence/phrase diff highlights across columns
+  var diffRefreshTimer = null;
   var windowStartPage = 1;
   var paneIframes = []; // [iframe2] or [iframe2, iframe3]
   var chatResizeObs = null;
+
+  var ICON_2_COLS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>';
+  var ICON_3_COLS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>';
 
   function isDeleteEnabled() {
     return !Core || typeof Core.isExperimentalDeleteEnabled !== 'function' || Core.isExperimentalDeleteEnabled();
@@ -103,6 +108,11 @@
     'body.' + HOST_CLASS + ' main {',
     '  padding-right: var(--tm-split-right-w, 50vw) !important;',
     '  padding-top: 34px !important;',
+    '  box-sizing: border-box !important;',
+    '}',
+    'body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] {',
+    '  padding-left: 10px !important;',
+    '  padding-right: 28px !important;',
     '  box-sizing: border-box !important;',
     '}',
     '#' + TOPBAR_ID + ' {',
@@ -190,7 +200,7 @@
 
   function buildChildPaneUrl(paneNum, turnIdx, targetPage) {
     var cleanSearch = (window.location.search || '')
-      .replace(/([?&])tm_split_(?:pane|turn|page)=\d+(&?)/g, function (_m, p1, p2) {
+      .replace(/([?&])tm_split_(?:pane|turn|page|linked)=\d+(&?)/g, function (_m, p1, p2) {
         return p1 === '?' && p2 ? '?' : (p2 ? p1 : '');
       })
       .replace(/\?$/, '');
@@ -203,12 +213,19 @@
       'tm_split_pane=' + paneNum +
       '&tm_split_turn=' + turnIdx +
       '&tm_split_page=' + targetPage +
+      '&tm_split_linked=' + (linkedMode ? '1' : '0') +
       (window.location.hash || '')
     );
   }
 
   function syncSplitGeometry() {
     if (!splitActive) return;
+    /* Enforce 2-column cap on unfolded mobile / narrower screens (< 1100px) */
+    if (window.innerWidth < 1100 && numCols === 3) {
+      numCols = 2;
+      rebuildChildIframes();
+      renderTopbarAndArrows();
+    }
     var chatWrap = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main');
     var leftEdge = 0;
     if (chatWrap) {
@@ -218,9 +235,138 @@
       }
     }
     var availW = Math.max(360, window.innerWidth - leftEdge);
-    var rightW = numCols === 3 ? Math.floor((availW * 2) / 3) : Math.floor(availW / 2);
+    var col1W = Math.floor(availW / numCols);
+    var rightW = availW - col1W;
     document.documentElement.style.setProperty('--tm-split-left', leftEdge + 'px');
     document.documentElement.style.setProperty('--tm-split-right-w', rightW + 'px');
+  }
+
+  /* --- Live Diff Highlights Directly Inside Real TypingMind Columns --- */
+  function clearDiffMarksInDoc(doc) {
+    if (!doc) return;
+    doc.querySelectorAll('mark.tm-split-diff-add, mark.tm-split-diff-rem').forEach(function (mk) {
+      var p = mk.parentNode;
+      if (!p) return;
+      p.replaceChild(doc.createTextNode(mk.textContent || ''), mk);
+      p.normalize();
+    });
+  }
+
+  function clearAllLiveDiffs() {
+    clearDiffMarksInDoc(document);
+    paneIframes.forEach(function (ifr) {
+      try { if (ifr && ifr.contentDocument) clearDiffMarksInDoc(ifr.contentDocument); } catch (e) {}
+    });
+  }
+
+  function getAiBlockInDoc(doc, turnIdx) {
+    if (!doc) return null;
+    var root = doc.querySelector('[data-element-id="chat-space-wrapper"]') || doc.querySelector('main') || doc.body;
+    if (!root) return null;
+    var nodes = Array.from(root.querySelectorAll('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]')).filter(function (el) {
+      return !el.closest('[data-element-id="user-message"], [data-message-role="user"], [data-tm-ui="1"]');
+    });
+    var outer = nodes.filter(function (el) {
+      return !nodes.some(function (other) { return other !== el && other.contains(el); });
+    });
+    return outer[turnIdx - 1] || null;
+  }
+
+  function extractSentenceSetFromBlock(blockEl) {
+    var set = {};
+    if (!blockEl) return set;
+    var paras = blockEl.querySelectorAll('p, li');
+    paras.forEach(function (p) {
+      if (p.closest('[data-tm-ui="1"], details, summary, button')) return;
+      var txt = (p.textContent || '').trim();
+      txt.split(/(?<=[.!?])\s+/).forEach(function (s) {
+        var norm = normSpaces(s);
+        if (norm.length >= 6) set[norm] = true;
+      });
+    });
+    return set;
+  }
+
+  function highlightDifferingSentencesInBlock(doc, blockEl, otherSentenceSet, markClass) {
+    if (!doc || !blockEl) return;
+    var paras = blockEl.querySelectorAll('p, li');
+    paras.forEach(function (p) {
+      if (p.closest('[data-tm-ui="1"], details, summary, button')) return;
+      var walker = doc.createTreeWalker(p, NodeFilter.SHOW_TEXT, null);
+      var textNodes = [];
+      var tn;
+      while ((tn = walker.nextNode())) {
+        if (tn.nodeValue && tn.nodeValue.trim().length >= 4) textNodes.push(tn);
+      }
+      textNodes.forEach(function (node) {
+        var parts = node.nodeValue.split(/((?<=[.!?])\s+)/);
+        var anyDiff = false;
+        var frag = doc.createDocumentFragment();
+        parts.forEach(function (part) {
+          var norm = normSpaces(part);
+          if (norm.length >= 6 && !otherSentenceSet[norm]) {
+            anyDiff = true;
+            var mk = doc.createElement('mark');
+            mk.className = markClass;
+            mk.textContent = part;
+            frag.appendChild(mk);
+          } else {
+            frag.appendChild(doc.createTextNode(part));
+          }
+        });
+        if (anyDiff && node.parentNode) {
+          node.parentNode.replaceChild(frag, node);
+        }
+      });
+    });
+  }
+
+  function applyLiveDiffsAcrossColumns() {
+    clearAllLiveDiffs();
+    if (!splitActive || !diffMode) return;
+    if (Core && typeof Core.ensureSplitFxStyle === 'function') Core.ensureSplitFxStyle();
+
+    var col1Block = getAiBlockInDoc(document, activeTurnIdx);
+    if (!col1Block) return;
+    var col1Set = extractSentenceSetFromBlock(col1Block);
+
+    var firstOtherSet = null;
+    paneIframes.forEach(function (ifr) {
+      try {
+        var doc = ifr && ifr.contentDocument;
+        if (!doc) return;
+        if (ifr.contentWindow && ifr.contentWindow.TMCore && typeof ifr.contentWindow.TMCore.ensureSplitFxStyle === 'function') {
+          ifr.contentWindow.TMCore.ensureSplitFxStyle();
+        }
+        var b = getAiBlockInDoc(doc, activeTurnIdx);
+        if (!b) return;
+        if (!firstOtherSet) firstOtherSet = extractSentenceSetFromBlock(b);
+        highlightDifferingSentencesInBlock(doc, b, col1Set, 'tm-split-diff-add');
+      } catch (e) {}
+    });
+
+    if (firstOtherSet) {
+      highlightDifferingSentencesInBlock(document, col1Block, firstOtherSet, 'tm-split-diff-rem');
+    }
+  }
+
+  function scheduleDiffRefresh(delayMs) {
+    if (diffRefreshTimer) clearTimeout(diffRefreshTimer);
+    if (!diffMode) return;
+    diffRefreshTimer = setTimeout(applyLiveDiffsAcrossColumns, delayMs || 700);
+  }
+
+  function broadcastLinkedLockState() {
+    if (Core && typeof Core.setNativePagersLocked === 'function') {
+      Core.setNativePagersLocked(linkedMode);
+    }
+    paneIframes.forEach(function (ifr) {
+      try {
+        if (ifr && ifr.contentWindow) {
+          ifr.contentWindow.postMessage({ type: 'TM_SPLIT_SET_LINKED', linked: linkedMode }, window.location.origin);
+        }
+      } catch (e) {}
+    });
   }
 
   function clampWindowStart() {
@@ -228,13 +374,20 @@
     windowStartPage = Math.min(Math.max(1, windowStartPage), maxStart);
   }
 
-  function syncLinkedPagesToAllColumns() {
+  function syncLinkedPagesToAllColumns(swipeDir) {
     if (!splitActive) return;
     clampWindowStart();
+    if (diffMode) clearAllLiveDiffs();
+
+    if (swipeDir && Core && typeof Core.triggerSplitSwipeFx === 'function') {
+      Core.triggerSplitSwipeFx(swipeDir);
+    }
 
     /* Column 1 (native host TypingMind) -> windowStartPage */
     if (Core && typeof Core.stepNativeTurnToPage === 'function') {
-      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage);
+      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage, function () {
+        if (linkedMode && Core.setNativePagersLocked) Core.setNativePagersLocked(true);
+      });
     }
 
     /* Columns 2 & 3 (live TypingMind iframes) -> windowStartPage + 1, windowStartPage + 2 */
@@ -245,13 +398,17 @@
           ifr.contentWindow.postMessage({
             type: 'TM_SPLIT_GOTO_PAGE',
             turnIdx: activeTurnIdx,
-            targetPage: targetPg
+            targetPage: targetPg,
+            linked: linkedMode,
+            dir: swipeDir || 0
           }, window.location.origin);
         }
       } catch (e) {}
     });
 
+    broadcastLinkedLockState();
     renderTopbarAndArrows();
+    if (diffMode) scheduleDiffRefresh(750);
   }
 
   function rebuildChildIframes() {
@@ -300,44 +457,63 @@
       var btn2 = document.createElement('button');
       btn2.type = 'button';
       btn2.className = 'tm-sp-btn' + (numCols === 2 ? ' active' : '');
-      btn2.textContent = '2 Cols';
+      btn2.title = '2 Columns Side-by-Side';
+      btn2.innerHTML = ICON_2_COLS;
       btn2.onclick = function () {
         if (numCols === 2) return;
         numCols = 2;
         rebuildChildIframes();
-        if (linkedMode) syncLinkedPagesToAllColumns();
-        else renderTopbarAndArrows();
+        if (linkedMode) syncLinkedPagesToAllColumns(0);
+        else { renderTopbarAndArrows(); scheduleDiffRefresh(800); }
       };
-
-      var btn3 = document.createElement('button');
-      btn3.type = 'button';
-      btn3.className = 'tm-sp-btn' + (numCols === 3 ? ' active' : '');
-      btn3.textContent = '3 Cols';
-      btn3.onclick = function () {
-        if (numCols === 3) return;
-        numCols = 3;
-        rebuildChildIframes();
-        if (linkedMode) syncLinkedPagesToAllColumns();
-        else renderTopbarAndArrows();
-      };
-
       leftGrp.appendChild(btn2);
-      leftGrp.appendChild(btn3);
+
+      /* Limit to 2 columns on unfolded mobile / narrower windows (< 1100px) */
+      if (window.innerWidth >= 1100) {
+        var btn3 = document.createElement('button');
+        btn3.type = 'button';
+        btn3.className = 'tm-sp-btn' + (numCols === 3 ? ' active' : '');
+        btn3.title = '3 Columns Side-by-Side';
+        btn3.innerHTML = ICON_3_COLS;
+        btn3.onclick = function () {
+          if (numCols === 3) return;
+          numCols = 3;
+          rebuildChildIframes();
+          if (linkedMode) syncLinkedPagesToAllColumns(0);
+          else { renderTopbarAndArrows(); scheduleDiffRefresh(800); }
+        };
+        leftGrp.appendChild(btn3);
+      }
 
       var rightGrp = document.createElement('div');
       rightGrp.className = 'tm-sp-grp';
+
+      var diffBtn = document.createElement('button');
+      diffBtn.type = 'button';
+      diffBtn.className = 'tm-sp-btn' + (diffMode ? ' active' : '');
+      diffBtn.title = 'Highlight differing sentences across columns (Column 1 = baseline)';
+      diffBtn.textContent = diffMode ? '🔍 Diffs: ON' : '🔍 Diffs';
+      diffBtn.onclick = function () {
+        diffMode = !diffMode;
+        if (diffMode) applyLiveDiffsAcrossColumns();
+        else clearAllLiveDiffs();
+        renderTopbarAndArrows();
+      };
 
       var modeBtn = document.createElement('button');
       modeBtn.type = 'button';
       modeBtn.className = 'tm-sp-btn' + (linkedMode ? ' active' : '');
       modeBtn.title = linkedMode
-        ? 'Linked: Columns stay consecutive (use big ‹ › edge arrows). Click to switch to Independent mode.'
-        : 'Independent: Every column navigates freely on its own. Click to re-link consecutive pages.';
-      modeBtn.textContent = linkedMode ? '🔗 Linked (Consecutive)' : '🔓 Independent';
+        ? 'Linked: Individual column arrows are locked; use big ‹ › edge arrows. Click for Independent mode.'
+        : 'Independent: Every column navigates freely on its own. Click to lock consecutive pages.';
+      modeBtn.textContent = linkedMode ? '🔗 Linked' : '🔓 Independent';
       modeBtn.onclick = function () {
         linkedMode = !linkedMode;
-        if (linkedMode) syncLinkedPagesToAllColumns();
-        else renderTopbarAndArrows();
+        if (linkedMode) syncLinkedPagesToAllColumns(0);
+        else {
+          broadcastLinkedLockState();
+          renderTopbarAndArrows();
+        }
       };
 
       var exitBtn = document.createElement('button');
@@ -346,6 +522,7 @@
       exitBtn.textContent = '✕ Exit Split';
       exitBtn.onclick = closeLiveSplit;
 
+      rightGrp.appendChild(diffBtn);
       rightGrp.appendChild(modeBtn);
       rightGrp.appendChild(exitBtn);
 
@@ -369,7 +546,7 @@
         leftArr.onclick = function () {
           if (windowStartPage > 1) {
             windowStartPage--;
-            syncLinkedPagesToAllColumns();
+            syncLinkedPagesToAllColumns(-1);
           }
         };
         document.body.appendChild(leftArr);
@@ -386,7 +563,7 @@
           var maxStart = Math.max(1, totalPages - numCols + 1);
           if (windowStartPage < maxStart) {
             windowStartPage++;
-            syncLinkedPagesToAllColumns();
+            syncLinkedPagesToAllColumns(1);
           }
         };
         document.body.appendChild(rightArr);
@@ -400,8 +577,15 @@
   }
 
   function closeLiveSplit() {
+    clearAllLiveDiffs();
+    diffMode = false;
     splitActive = false;
     paneIframes = [];
+    if (Core && typeof Core.setNativePagersLocked === 'function') {
+      Core.setNativePagersLocked(false);
+    }
+    var splitComposerBtn = document.getElementById('tm-hub-split-composer-btn');
+    if (splitComposerBtn) splitComposerBtn.classList.remove('active');
     if (document.body) document.body.classList.remove(HOST_CLASS);
     [TOPBAR_ID, FRAMES_WRAP_ID, LEFT_ARROW_ID, RIGHT_ARROW_ID].forEach(function (id) {
       var el = document.getElementById(id);
@@ -416,10 +600,37 @@
     }
   }
 
+  function detectBestPagedTurn() {
+    var aiBlocks = Core ? Core.getAssistantBlocks() : [];
+    var totalTurns = Math.max(1, aiBlocks.length);
+    var bestTurn = 1;
+    var bestCtrl = null;
+    for (var i = totalTurns; i >= 1; i--) {
+      var c = (Core && typeof Core.findNativePagerForTurn === 'function') ? Core.findNativePagerForTurn(i) : null;
+      if (c && c.totalPages > 1) {
+        bestTurn = i;
+        bestCtrl = c;
+        /* Prefer a paged turn that is currently visible on screen */
+        var blk = aiBlocks[i - 1];
+        if (blk) {
+          var r = blk.getBoundingClientRect();
+          if (r.bottom > 80 && r.top < window.innerHeight - 80) {
+            return { turnIdx: i, ctrl: c };
+          }
+        }
+      }
+    }
+    return { turnIdx: bestTurn, ctrl: bestCtrl };
+  }
+
   function openLiveSplit(turnIdx) {
     /* Don't allow nested splits inside a child split iframe */
     if (Core && Core.isSplitChild) {
       if (Core) Core.showToast('Already inside a live split column.', 2000);
+      return;
+    }
+    if (window.innerWidth < 640) {
+      if (Core) Core.showToast('Unfold or widen screen to use Split Columns.', 2400);
       return;
     }
     if (splitActive) {
@@ -428,18 +639,23 @@
     }
 
     ensureStyle();
-    activeTurnIdx = turnIdx || 1;
-    var ctrl = (Core && typeof Core.findNativePagerForTurn === 'function')
-      ? Core.findNativePagerForTurn(activeTurnIdx)
-      : null;
+    var ctrl = null;
+    if (turnIdx) {
+      activeTurnIdx = turnIdx;
+      ctrl = (Core && typeof Core.findNativePagerForTurn === 'function') ? Core.findNativePagerForTurn(activeTurnIdx) : null;
+    } else {
+      var found = detectBestPagedTurn();
+      activeTurnIdx = found.turnIdx;
+      ctrl = found.ctrl;
+    }
 
-    totalPages = ctrl ? ctrl.totalPages : 2;
+    totalPages = ctrl ? ctrl.totalPages : 1;
     var currentPg = ctrl ? ctrl.curPage : 1;
     numCols = (window.innerWidth >= 1360 && totalPages >= 3) ? 3 : 2;
-    linkedMode = true;
+    linkedMode = totalPages > 1;
+    diffMode = false;
     /* Position window so current page is included (e.g. if on 13/13 with 3 cols -> 11 | 12 | 13!) */
-    windowStartPage = Math.max(1, Math.min(currentPg - (numCols - 1), totalPages - numCols + 1));
-    if (windowStartPage < 1) windowStartPage = 1;
+    windowStartPage = Math.max(1, Math.min(currentPg - (numCols - 1), Math.max(1, totalPages - numCols + 1)));
 
     if (Core && typeof Core.claimRightPane === 'function') {
       Core.claimRightPane('pageSplit');
@@ -447,6 +663,8 @@
 
     splitActive = true;
     if (document.body) document.body.classList.add(HOST_CLASS);
+    var splitComposerBtn = document.getElementById('tm-hub-split-composer-btn');
+    if (splitComposerBtn) splitComposerBtn.classList.add('active');
 
     var topbar = document.createElement('div');
     topbar.id = TOPBAR_ID;
@@ -461,10 +679,13 @@
     syncSplitGeometry();
     rebuildChildIframes();
     renderTopbarAndArrows();
+    broadcastLinkedLockState();
 
     /* Step Host Column 1 to windowStartPage cleanly so [Col1 | Col2 | Col3] are consecutive */
-    if (currentPg !== windowStartPage && Core && typeof Core.stepNativeTurnToPage === 'function') {
-      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage);
+    if (linkedMode && currentPg !== windowStartPage && Core && typeof Core.stepNativeTurnToPage === 'function') {
+      Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage, function () {
+        if (linkedMode && Core.setNativePagersLocked) Core.setNativePagersLocked(true);
+      });
     }
 
     /* Watch left sidebar open/close so columns resize automatically without ever hiding the sidebar! */

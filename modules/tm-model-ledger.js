@@ -368,32 +368,17 @@
         };
         row.appendChild(setBtn);
 
-        if (showPageTools) {
-          if (!Core.isSplitChild) {
-            var cmpBtn = document.createElement('button');
-            cmpBtn.type = 'button';
-            cmpBtn.className = 'tm-pml-v7-btn compare';
-            cmpBtn.title = 'Open 2 or 3 live native TypingMind split columns for Turn #' + turnIdx;
-            cmpBtn.textContent = '⫴ Split';
-            cmpBtn.onclick = function (e) {
-              e.stopPropagation();
-              Core.openPageCompare(turnIdx, blockEl);
-            };
-            row.appendChild(cmpBtn);
-          }
-
-          if (showExpDel) {
-            var delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'tm-pml-v7-btn del-pg';
-            delBtn.title = 'Delete Page ' + pInfo.page + '/' + pInfo.total + ' (prompt + paired answer, requires confirmation)';
-            delBtn.textContent = '🗑️ Delete Page';
-            delBtn.onclick = function (e) {
-              e.stopPropagation();
-              Core.deletePageWithConfirm(turnIdx, pInfo.page, blockEl);
-            };
-            row.appendChild(delBtn);
-          }
+        if (showPageTools && showExpDel) {
+          var delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'tm-pml-v7-btn del-pg';
+          delBtn.title = 'Delete Page ' + pInfo.page + '/' + pInfo.total + ' (prompt + paired answer, requires confirmation)';
+          delBtn.textContent = '🗑️ Delete Page';
+          delBtn.onclick = function (e) {
+            e.stopPropagation();
+            Core.deletePageWithConfirm(turnIdx, pInfo.page, blockEl);
+          };
+          row.appendChild(delBtn);
         }
       }
     });

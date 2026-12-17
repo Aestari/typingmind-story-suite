@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.0';
+  var VERSION = '2.2.1';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -802,13 +802,19 @@
         });
       }
       if (featureId === 'docxExporter') syncLazyDocxButton();
-      if (featureId === 'pageCompare' && window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
-        window.TMPageModelLedger.refresh();
+      if (featureId === 'pageCompare') {
+        syncLazySplitButton();
+        if (window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+          window.TMPageModelLedger.refresh();
+        }
       }
     } else {
       if (featureId === 'docxExporter') syncLazyDocxButton();
-      if (featureId === 'pageCompare' && window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
-        window.TMPageModelLedger.refresh();
+      if (featureId === 'pageCompare') {
+        syncLazySplitButton();
+        if (window.TMPageModelLedger && typeof window.TMPageModelLedger.refresh === 'function') {
+          window.TMPageModelLedger.refresh();
+        }
       }
       if (!meta.instant && bundleLoadState[meta.bundle] && bundleLoadState[meta.bundle].status === 'loaded') {
         needsReload = true;
@@ -1123,6 +1129,36 @@
     var el = document.getElementById(id);
     if (el && el.parentNode) el.parentNode.removeChild(el);
     delete composerButtons[id];
+  }
+
+    /* Lazy-load trigger for Live Split Columns on the bottom composer bar (next to ◫ Side Dock; hidden on folded <640px) */
+  function syncLazySplitButton() {
+    var btnId = 'tm-hub-split-composer-btn';
+    if (IS_SPLIT_CHILD || !isEnabled('pageCompare') || window.innerWidth < 640) {
+      removeComposerButton(btnId);
+      return;
+    }
+    if (document.getElementById(btnId)) return;
+    registerComposerButton(btnId, {
+      html: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>',
+      title: 'Live Split Columns (2 or 3 real TypingMind pages side-by-side)',
+      variant: 'icon-only',
+      order: 75,
+      onClick: function () {
+        if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
+          window.TMPageCompare.open(null);
+          return;
+        }
+        showToast('⏳ Loading Live Split Columns...', 1800);
+        loadBundle('pageCompare').then(function () {
+          if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
+            window.TMPageCompare.open(null);
+          }
+        }).catch(function (err) {
+          showToast('Could not load Split Columns: ' + err.message, 3500);
+        });
+      }
+    });
   }
 
   /* Lazy-load trigger for Word (.docx) Exporter (88 KB only downloads when clicked!) */
@@ -1495,7 +1531,74 @@
     if (hb) hb.classList.toggle('active', opening);
   }
 
-  /* --- Native TypingMind Pager Finder & Stepper (Works for both Host Col 1 & Child Split Panes) --- */
+  /* --- Native TypingMind Pager Finder, Locker, Swipe FX & Stepper --- */
+  var nativePagersLocked = false;
+
+  function findAllNativePagerButtonPairs() {
+    var pairs = [];
+    var root = getChatRoot();
+    if (!root) return pairs;
+    var nodes = root.querySelectorAll('span, div, p');
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (isInsideTMUI(n) || n.children.length > 2) continue;
+      var txt = (n.textContent || '').trim();
+      var m = txt.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+      if (m && parseInt(m[2], 10) > 1) {
+        var parent = n.parentElement;
+        for (var up = 0; up < 3 && parent; up++) {
+          var btns = Array.from(parent.querySelectorAll('button')).filter(function (b) { return !isInsideTMUI(b); });
+          if (btns.length >= 2) {
+            pairs.push({ prevBtn: btns[0], nextBtn: btns[btns.length - 1] });
+            break;
+          }
+          parent = parent.parentElement;
+        }
+      }
+    }
+    return pairs;
+  }
+
+  function ensureSplitFxStyle() {
+    if (!document.head || document.getElementById('tm-split-fx-style')) return;
+    var s = document.createElement('style');
+    s.id = 'tm-split-fx-style';
+    s.textContent = [
+      '.tm-split-pager-locked { pointer-events: none !important; opacity: 0.25 !important; cursor: default !important; }',
+      '@keyframes tmSplitSlideFromRight { 0% { transform: translateX(26px); opacity: 0.68; } 100% { transform: translateX(0); opacity: 1; } }',
+      '@keyframes tmSplitSlideFromLeft { 0% { transform: translateX(-26px); opacity: 0.68; } 100% { transform: translateX(0); opacity: 1; } }',
+      '.tm-split-fx-next { animation: tmSplitSlideFromRight 0.24s cubic-bezier(0.22, 1, 0.36, 1); }',
+      '.tm-split-fx-prev { animation: tmSplitSlideFromLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1); }',
+      'mark.tm-split-diff-add { background: rgba(52, 211, 153, 0.24) !important; color: inherit !important; border-bottom: 1.5px solid rgba(52, 211, 153, 0.72); border-radius: 3px; padding: 0 1px; }',
+      'mark.tm-split-diff-rem { background: rgba(251, 191, 36, 0.22) !important; color: inherit !important; border-bottom: 1.5px solid rgba(251, 191, 36, 0.72); border-radius: 3px; padding: 0 1px; }'
+    ].join('\n');
+    markUI(s);
+    document.head.appendChild(s);
+  }
+
+  function setNativePagersLocked(locked) {
+    nativePagersLocked = !!locked;
+    ensureSplitFxStyle();
+    document.querySelectorAll('.tm-split-pager-locked').forEach(function (b) {
+      if (!nativePagersLocked) b.classList.remove('tm-split-pager-locked');
+    });
+    if (nativePagersLocked) {
+      findAllNativePagerButtonPairs().forEach(function (pair) {
+        pair.prevBtn.classList.add('tm-split-pager-locked');
+        pair.nextBtn.classList.add('tm-split-pager-locked');
+      });
+    }
+  }
+
+  function triggerSplitSwipeFx(dir) {
+    ensureSplitFxStyle();
+    var target = document.querySelector('[data-element-id="chat-messages-container"]') || getChatRoot();
+    if (!target) return;
+    target.classList.remove('tm-split-fx-next', 'tm-split-fx-prev');
+    void target.offsetWidth;
+    target.classList.add(dir > 0 ? 'tm-split-fx-next' : 'tm-split-fx-prev');
+  }
+
   function findNativePagerForTurn(turnIdx) {
     var aiBlocks = getAssistantBlocks();
     var userBlocks = getUserBlocks();
@@ -1591,11 +1694,14 @@
       cs.textContent = [
         'body.tm-split-child-pane [data-element-id="sidebar"],',
         'body.tm-split-child-pane [data-element-id="sidebar-container"],',
-        'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }'
+        'body.tm-split-child-pane [data-element-id="workspace-bar"] { display: none !important; }',
+        'body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 10px !important; padding-right: 28px !important; box-sizing: border-box !important; }',
+        'body.tm-split-child-pane [data-element-id="chat-space-wrapper"] { width: 100% !important; max-width: 100% !important; }'
       ].join('\n');
       markUI(cs);
       document.head.appendChild(cs);
     }
+    ensureSplitFxStyle();
 
     /* Collapse TypingMind's own sidebar button once if open in the child iframe */
     var sidebarCollapsed = false;
@@ -1613,8 +1719,10 @@
 
     var mTurn = (window.location.search || '').match(/[?&]tm_split_turn=(\d+)/);
     var mPage = (window.location.search || '').match(/[?&]tm_split_page=(\d+)/);
+    var mLinked = (window.location.search || '').match(/[?&]tm_split_linked=([01])/);
     var initTurn = mTurn ? parseInt(mTurn[1], 10) : 1;
     var initPage = mPage ? parseInt(mPage[1], 10) : 0;
+    var initLinked = !mLinked || mLinked[1] === '1';
 
     setTimeout(tryCollapseChildSidebar, 400);
     setTimeout(tryCollapseChildSidebar, 1200);
@@ -1622,6 +1730,7 @@
     if (initPage > 0) {
       setTimeout(function () {
         stepNativeTurnToPage(initTurn, initPage, function (ctrl) {
+          if (initLinked) setNativePagersLocked(true);
           try {
             window.parent.postMessage({
               type: 'TM_SPLIT_PAGE_ACK',
@@ -1634,10 +1743,20 @@
       }, 650);
     }
 
+    onDomChange('tm-split-child-lock', function () {
+      if (nativePagersLocked) setNativePagersLocked(true);
+    }, { debounce: 250, pauseDuringStream: true });
+
     window.addEventListener('message', function (e) {
       if (e.origin !== window.location.origin || !e.data || typeof e.data !== 'object') return;
-      if (e.data.type === 'TM_SPLIT_GOTO_PAGE') {
+      if (e.data.type === 'TM_SPLIT_SET_LINKED') {
+        setNativePagersLocked(!!e.data.linked);
+      } else if (e.data.type === 'TM_SPLIT_SWIPE_FX') {
+        triggerSplitSwipeFx(e.data.dir || 1);
+      } else if (e.data.type === 'TM_SPLIT_GOTO_PAGE') {
+        if (e.data.dir) triggerSplitSwipeFx(e.data.dir);
         stepNativeTurnToPage(e.data.turnIdx || 1, e.data.targetPage, function (ctrl) {
+          if (e.data.linked !== undefined) setNativePagersLocked(!!e.data.linked);
           try {
             window.parent.postMessage({
               type: 'TM_SPLIT_PAGE_ACK',
@@ -1658,6 +1777,9 @@
     splitPaneNum: SPLIT_PANE_NUM,
     findNativePagerForTurn: findNativePagerForTurn,
     stepNativeTurnToPage: stepNativeTurnToPage,
+    setNativePagersLocked: setNativePagersLocked,
+    triggerSplitSwipeFx: triggerSplitSwipeFx,
+    ensureSplitFxStyle: ensureSplitFxStyle,
     isMobile: isMobileDevice,
     deviceKey: DEVICE_KEY,
     isEnabled: isEnabled,
@@ -1770,6 +1892,7 @@
     initSplitChildPaneBehavior();
     ensureDock();
     syncLazyDocxButton();
+    syncLazySplitButton();
 
     var bundlesToLoad = {};
     MODULE_META.forEach(function (m) {
@@ -1787,6 +1910,7 @@
   /* Keep both docks cleanly anchored (and hidden on non-chat views / open mobile sidebar) */
   function syncAllDocks() {
     ensureDock();
+    syncLazySplitButton();
     if (Object.keys(composerButtons).length > 0) ensureComposerDock();
     syncLazyDocxButton();
   }
