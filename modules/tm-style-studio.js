@@ -18,8 +18,10 @@
 
     var labState = {
       isOpen: false,
+      viewMode: 'popup', // 'popup' | 'sidebar'
       activeTab: 'rulebook', // 'rulebook' | 'miner' | 'distill'
       rulebookTier: '1', // '1' | '2' | '3' | 'allowed'
+      showDocPreview: false,
       /* Miner state */
       minerLoading: false,
       minerStatus: '',
@@ -36,10 +38,14 @@
       distillIncludeBaseline: true,
       distillModel: '__ALL__'
     };
+    var labPopoutWin = null;
 
     var LAB_CSS = [
       '#' + MODAL_ID + ' { position: fixed; inset: 0; z-index: 10040; background: rgba(0, 0, 0, 0.74); display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
-      '.tm-lab-shell { width: min(980px, 96vw); height: min(86vh, 840px); background: #141418; border: 1px solid rgba(167, 139, 250, 0.45); border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.82); display: flex; flex-direction: column; overflow: hidden; }',
+      '#' + MODAL_ID + '.sidebar-dock { inset: 0 0 0 auto; width: min(560px, 94vw); background: transparent; padding: 0; justify-content: flex-end; pointer-events: auto; }',
+      '.tm-lab-shell { width: min(1060px, 96vw); height: min(88vh, 860px); background: #141418; border: 1px solid rgba(167, 139, 250, 0.45); border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.82); display: flex; flex-direction: column; overflow: hidden; }',
+      '#' + MODAL_ID + '.sidebar-dock .tm-lab-shell { width: 100%; height: 100vh; border-radius: 0; border-right: none; border-top: none; border-bottom: none; border-left: 2px solid rgba(167, 139, 250, 0.5); }',
+      '.tm-lab-win-shell { width: 100vw; height: 100vh; background: #141418; display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
       '.tm-lab-head { padding: 11px 16px; background: #101014; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
       '.tm-lab-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
       '.tm-lab-agent-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.38); color: #7dd3fc; font-weight: 600; }',
@@ -131,6 +137,34 @@
       return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
+    function cleanQuotedToken(raw) {
+      return String(raw || '').replace(/^[\s"'“”‘’.,;:!?—-]+|[\s"'“”‘’.,;:!?—-]+$/g, '').trim();
+    }
+
+    function parseLineFrequencyCap(line) {
+      var low = (line || '').toLowerCase();
+      if (/\b(?:three|3)\s*(?:times|x)?\s*(?:per|in a|in one)\s*paragraph\b/.test(low)) return { mode: 'cap', minPerParagraph: 3, minPerReply: 0 };
+      if (/\b(?:two|twice|2)\s*(?:times|x)?\s*(?:per|in a|in one)\s*paragraph\b/.test(low)) return { mode: 'cap', minPerParagraph: 2, minPerReply: 0 };
+      if (/\b(?:four|4)\s*(?:times|x)?\s*(?:per|in a|in one)\s*paragraph\b/.test(low)) return { mode: 'cap', minPerParagraph: 4, minPerReply: 0 };
+      if (/\b(?:excessive repetition|repeatedly|overus(?:e|ing)|crutch|vary\b.*\brepetition)\b/.test(low)) return { mode: 'cap', minPerParagraph: 0, minPerReply: 4 };
+      return null;
+    }
+
+    function extractExceptionPhrasesFromLine(line) {
+      var out = [];
+      var excPart = '';
+      var excMatch = (line || '').match(/\b(?:reserve for|except(?:\s+for|\s+when)?|allow(?:ed)?(?:\s+only)?|only\s+(?:in|for|when))\b([\s\S]+)$/i);
+      if (excMatch && excMatch[1]) excPart = excMatch[1];
+      if (!excPart) return out;
+      var qRx = /["“]([^"”\n]{2,55})["”]/g;
+      var qm;
+      while ((qm = qRx.exec(excPart)) !== null) {
+        var cleaned = cleanQuotedToken(qm[1]);
+        if (cleaned.length >= 2 && out.indexOf(cleaned) === -1) out.push(cleaned);
+      }
+      return out;
+    }
+
     function extractTier1RulesFromDocs(sysText, guideText) {
       var sources = [];
       if (guideText && guideText.trim()) sources.push({ type: 'guideline', text: guideText });
@@ -143,27 +177,36 @@
       });
 
       var added = 0;
-      var negRx = /\b(?:never|avoid|do not|don't|forbid|forbidden|ban|banned|prohibited|must not|shall not|eliminate|cut)\b([^.\n;]{4,140})/gi;
-      var quotedRx = /["“']([^"”'\n]{3,65})["”']/g;
+      var negRx = /\b(?:never|avoid|do not|don't|forbid|forbidden|ban|banned|prohibited|must not|shall not|eliminate|cut|\bnot)\b([^.\n;]{3,180})/gi;
+      var quotedRx = /["“]([^"”\n]{2,65})["”]/g;
 
       sources.forEach(function (src) {
         var lines = src.text.split(/\r?\n/);
         lines.forEach(function (line, lineIdx) {
           var trimmed = line.trim();
           if (!trimmed || trimmed.length < 8) return;
+
+          var capInfo = parseLineFrequencyCap(trimmed);
+          var excludePhrases = extractExceptionPhrasesFromLine(trimmed);
+          var isContextualLine = excludePhrases.length > 0 || /\b(?:while change is ongoing|as thoughtful retrospection|when narrator|reserve for|contextual)\b/i.test(trimmed);
+
           negRx.lastIndex = 0;
           var nm;
           while ((nm = negRx.exec(trimmed)) !== null) {
-            var clause = (nm[1] || '').trim();
-            if (!clause) continue;
+            var rawClause = (nm[1] || '').trim();
+            if (!rawClause) continue;
 
-            /* Extract explicit quoted banned phrases inside negative directives (high precision, zero noise!) */
+            /* CRITICAL: Cut clause BEFORE approved-replacement / exception markers so "—use 'pulsed'" or "Reserve for 'Oh God'" is NEVER banned! */
+            var stopIdx = rawClause.search(/(?:—|--|\s-\s)\s*use\b|\b(?:use\s+["“]|replace\s+with|instead\s+of\b|instead\s*[:,]|prefer\b|reserve\s+for\b|except\b|e\.g\.\s+good)/i);
+            var bannedClause = stopIdx !== -1 ? rawClause.slice(0, stopIdx) : rawClause;
+            if (!bannedClause.trim()) continue;
+
             quotedRx.lastIndex = 0;
             var qm;
-            while ((qm = quotedRx.exec(clause)) !== null) {
-              var phrase = (qm[1] || '').trim();
-              if (phrase.length < 3 || phrase.length > 60) continue;
-              if (/^(?:the|and|for|with|that|this|from|into|not|yes|no)$/i.test(phrase)) continue;
+            while ((qm = quotedRx.exec(bannedClause)) !== null) {
+              var phrase = cleanQuotedToken(qm[1]);
+              if (phrase.length < 2 || phrase.length > 60) continue;
+              if (/^(?:the|and|for|with|that|this|from|into|not|yes|no|use|or|as|in|on|to|of|a|an)$/i.test(phrase)) continue;
 
               var rxSrc = '\\b' + escapeRx(phrase).replace(/\s+/g, '\\s+') + '\\b';
               var normKey = rxSrc.toLowerCase();
@@ -175,17 +218,22 @@
               try { rxObj = new RegExp(rxSrc, 'gi'); } catch (e) { rxObj = null; }
               if (!rxObj) continue;
 
+              var ruleMode = capInfo ? 'cap' : (isContextualLine ? 'contextual' : 'hard');
               state.sysExtractedRules.push({
                 id: ruleId,
-                name: 'Avoid "' + phrase + '"',
+                name: (capInfo ? 'Overuse: "' : 'Avoid "') + phrase + '"',
                 category: 'System / Guidelines',
                 origin: src.type === 'guideline' ? 'guideline' : 'system',
                 docSource: src.type,
                 tier: 1,
+                mode: ruleMode,
+                minPerParagraph: capInfo ? (capInfo.minPerParagraph || 0) : 0,
+                minPerReply: capInfo ? (capInfo.minPerReply || 0) : 0,
+                excludePhrases: excludePhrases.slice(),
                 regexSource: rxSrc,
                 regexFlags: 'gi',
                 regex: rxObj,
-                guidance: trimmed.slice(0, 180)
+                guidance: trimmed.slice(0, 200)
               });
               added++;
               if (added >= 60) return;
@@ -746,21 +794,29 @@
           }),
           el(document, 'button', {
             type: 'button',
+            class: 'tm-lab-btn',
+            text: labState.showDocPreview ? '🙈 Hide Detected Docs' : '👁️ Preview Detected Docs',
+            onclick: function () { labState.showDocPreview = !labState.showDocPreview; renderLabModal(); }
+          }),
+          el(document, 'button', {
+            type: 'button',
             class: 'tm-lab-btn primary',
             text: '⚡ Extract Tier 1 Rules',
             onclick: function () {
-              engine.getEffectiveSystemAndGuidelines(function (sysT, guideT) {
-                var res = extractTier1RulesFromDocs(sysT, guideT);
-                if (window.TMCore) {
-                  window.TMCore.showToast(
-                    res.added > 0
-                      ? ('🔴 Extracted ' + res.added + ' new Tier 1 rule(s) (' + res.total + ' total)')
-                      : ('Tier 1 rules up to date (' + res.total + ' total)'),
-                    2600
-                  );
-                }
-                renderLabModal();
-              });
+              engine.inspectTypingMindStore(function () {
+                engine.getEffectiveSystemAndGuidelines(function (sysT, guideT) {
+                  var res = extractTier1RulesFromDocs(sysT, guideT);
+                  if (window.TMCore) {
+                    window.TMCore.showToast(
+                      res.added > 0
+                        ? ('🔴 Extracted ' + res.added + ' new smart Tier 1 rule(s) (' + res.total + ' total)')
+                        : ('Tier 1 rules up to date (' + res.total + ' total)'),
+                      2600
+                    );
+                  }
+                  renderLabModal();
+                });
+              }, true);
             }
           }),
           el(document, 'button', {
@@ -780,6 +836,31 @@
           })
         ]);
         guideCard.appendChild(t1Btns);
+
+        if (labState.showDocPreview) {
+          var prevWrap = el(document, 'div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } });
+          var statusLine = el(document, 'div', { class: 'tm-lab-muted', text: 'Inspecting TypingMind System Instructions & Knowledge Base...' });
+          var sysPre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 5, readOnly: true, value: '' });
+          var guidePre = el(document, 'textarea', { class: 'tm-lab-textarea', rows: 5, readOnly: true, value: '' });
+          prevWrap.appendChild(statusLine);
+          prevWrap.appendChild(el(document, 'strong', { style: { fontSize: '11px', color: '#c4b5fd' }, text: 'Detected Agent System Instructions:' }));
+          prevWrap.appendChild(sysPre);
+          prevWrap.appendChild(el(document, 'strong', { style: { fontSize: '11px', color: '#7dd3fc' }, text: 'Detected Guidelines / Knowledge Base Doc:' }));
+          prevWrap.appendChild(guidePre);
+          guideCard.appendChild(prevWrap);
+
+          engine.inspectTypingMindStore(function (info) {
+            engine.getEffectiveSystemAndGuidelines(function (sysT, guideT) {
+              statusLine.textContent =
+                'Agent: ' + (info.agentName || state.detectedAgentLabel || 'Unknown') +
+                ' • System: ' + (sysT ? sysT.length.toLocaleString() + ' chars' : 'none') +
+                ' • Guidelines: ' + (guideT ? guideT.length.toLocaleString() + ' chars' + (info.knowledgeDocName || state.detectedGuidelineDocName ? (' (' + (info.knowledgeDocName || state.detectedGuidelineDocName) + ')') : '') : 'none detected — upload .txt/.md above');
+              sysPre.value = sysT || '(No System Instructions detected for this chat)';
+              guidePre.value = guideT || '(No Guidelines / Knowledge Base document detected — upload your .txt/.md Guidelines file once and it stays linked to this Agent!)';
+            });
+          }, true);
+        }
+
         body.appendChild(guideCard);
 
         if (!state.sysExtractedRules.length) {
@@ -802,22 +883,58 @@
                 engine.updateToolbarBadge();
               }
             });
+
+            var curModeVal = r.minPerParagraph >= 3 ? 'cap_p3'
+              : (r.minPerParagraph === 2 ? 'cap_p2'
+              : (r.minPerReply >= 3 ? 'cap_r4'
+              : (r.mode === 'contextual' ? 'contextual' : 'hard')));
+            var modeSel = el(document, 'select', {
+              class: 'tm-lab-select',
+              style: { width: 'auto', padding: '2px 5px', fontSize: '10.5px' },
+              title: 'Choose whether this rule is a Hard Ban, Overuse Cap, or Contextual',
+              onchange: function () {
+                var mv = modeSel.value;
+                if (mv === 'hard') { r.mode = 'hard'; r.minPerParagraph = 0; r.minPerReply = 0; }
+                else if (mv === 'cap_p2') { r.mode = 'cap'; r.minPerParagraph = 2; r.minPerReply = 0; }
+                else if (mv === 'cap_p3') { r.mode = 'cap'; r.minPerParagraph = 3; r.minPerReply = 0; }
+                else if (mv === 'cap_r4') { r.mode = 'cap'; r.minPerParagraph = 0; r.minPerReply = 4; }
+                else { r.mode = 'contextual'; r.minPerParagraph = 0; r.minPerReply = 0; }
+                engine.invalidateScanCache();
+                engine.saveAllState();
+                engine.renderAllTargets(true);
+                engine.updateToolbarBadge();
+              }
+            }, [
+              el(document, 'option', { value: 'hard', text: '🚫 Hard Ban' }),
+              el(document, 'option', { value: 'cap_p2', text: '📊 Cap: 2+/para' }),
+              el(document, 'option', { value: 'cap_p3', text: '📊 Cap: 3+/para' }),
+              el(document, 'option', { value: 'cap_r4', text: '📊 Cap: 4+/reply' }),
+              el(document, 'option', { value: 'contextual', text: '🎭 Contextual' })
+            ]);
+            modeSel.value = curModeVal;
+
             list.appendChild(el(document, 'div', { class: 'tm-lab-card t1' }, [
               el(document, 'div', { class: 'tm-lab-row' }, [
                 el(document, 'label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: '600', fontSize: '12px' } }, [cb, r.name || 'Tier 1 Rule']),
-                el(document, 'button', {
-                  type: 'button',
-                  class: 'tm-lab-btn sm danger',
-                  text: '✕',
-                  onclick: function () {
-                    state.sysExtractedRules.splice(idx, 1);
-                    engine.invalidateScanCache();
-                    engine.saveAllState();
-                    engine.renderAllTargets(true);
-                    renderLabModal();
-                  }
-                })
+                el(document, 'div', { style: { display: 'flex', gap: '4px', alignItems: 'center' } }, [
+                  modeSel,
+                  el(document, 'button', {
+                    type: 'button',
+                    class: 'tm-lab-btn sm danger',
+                    text: '✕',
+                    onclick: function () {
+                      state.sysExtractedRules.splice(idx, 1);
+                      engine.invalidateScanCache();
+                      engine.saveAllState();
+                      engine.renderAllTargets(true);
+                      renderLabModal();
+                    }
+                  })
+                ])
               ]),
+              (Array.isArray(r.excludePhrases) && r.excludePhrases.length)
+                ? el(document, 'div', { style: { fontSize: '10.5px', color: '#6ee7b7' }, text: '✅ Auto-excludes: ' + r.excludePhrases.map(function (x) { return '"' + x + '"'; }).join(', ') })
+                : null,
               el(document, 'div', { class: 'tm-lab-muted', text: r.guidance || '' })
             ]));
           });
@@ -1239,32 +1356,44 @@
       foot.appendChild(el(document, 'div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, [copyBtn, sendAuditBtn]));
     }
 
-    function renderLabModal() {
-      if (!labState.isOpen) return;
-      ensureLabStyle();
-      var modal = document.getElementById(MODAL_ID);
-      if (!modal) {
-        modal = document.createElement('div');
-        modal.id = MODAL_ID;
-        if (window.TMCore) window.TMCore.markUI(modal);
-        modal.onclick = function (e) { if (e.target === modal) closeLab(); };
-        document.body.appendChild(modal);
-      }
-
-      var prevBody = modal.querySelector('.tm-lab-body');
-      var savedScroll = prevBody ? prevBody.scrollTop : 0;
-
-      var head = el(document, 'div', { class: 'tm-lab-head' }, [
-        el(document, 'div', { class: 'tm-lab-title' }, [
-          el(document, 'strong', { style: { fontSize: '14.5px' }, text: '🧪 Guidelines Training Lab' }),
-          el(document, 'span', { class: 'tm-lab-agent-pill', text: 'Agent: ' + (state.detectedAgentLabel || 'Current Thread') })
-        ]),
-        el(document, 'button', {
+    function buildLabShellIntoDoc(doc, isSeparateWindow) {
+      var headControls = el(doc, 'div', { style: { display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' } });
+      if (!isSeparateWindow) {
+        headControls.appendChild(el(doc, 'button', {
+          type: 'button',
+          class: 'tm-lab-btn sm' + (labState.viewMode === 'popup' ? ' primary' : ''),
+          title: 'Large centered popup studio',
+          text: '⬜ Popup',
+          onclick: function () { labState.viewMode = 'popup'; renderLabModal(); }
+        }));
+        headControls.appendChild(el(doc, 'button', {
+          type: 'button',
+          class: 'tm-lab-btn sm' + (labState.viewMode === 'sidebar' ? ' primary' : ''),
+          title: 'Dock Training Lab to right sidebar beside your story',
+          text: '▤ Sidebar',
+          onclick: function () { labState.viewMode = 'sidebar'; renderLabModal(); }
+        }));
+        headControls.appendChild(el(doc, 'button', {
+          type: 'button',
+          class: 'tm-lab-btn sm',
+          title: 'Open Guidelines Training Lab in a separate full browser window',
+          text: '↗ Window',
+          onclick: openLabPopoutWindow
+        }));
+        headControls.appendChild(el(doc, 'button', {
           type: 'button',
           class: 'tm-lab-btn sm',
           text: '✕ Close',
           onclick: closeLab
-        })
+        }));
+      }
+
+      var head = el(doc, 'div', { class: 'tm-lab-head' }, [
+        el(doc, 'div', { class: 'tm-lab-title' }, [
+          el(doc, 'strong', { style: { fontSize: '14.5px' }, text: '🧪 Guidelines Training Lab' }),
+          el(doc, 'span', { class: 'tm-lab-agent-pill', text: 'Agent: ' + (state.detectedAgentLabel || 'Current Thread') })
+        ]),
+        headControls
       ]);
 
       var tabDefs = [
@@ -1273,8 +1402,8 @@
         { id: 'distill', label: '🧠 AI Distillation & Audit' }
       ];
 
-      var tabs = el(document, 'div', { class: 'tm-lab-tabs' }, tabDefs.map(function (t) {
-        return el(document, 'button', {
+      var tabs = el(doc, 'div', { class: 'tm-lab-tabs' }, tabDefs.map(function (t) {
+        return el(doc, 'button', {
           type: 'button',
           class: 'tm-lab-tab' + (labState.activeTab === t.id ? ' active' : ''),
           text: t.label,
@@ -1282,8 +1411,8 @@
         });
       }));
 
-      var body = el(document, 'div', { class: 'tm-lab-body' });
-      var foot = el(document, 'div', { class: 'tm-lab-foot' });
+      var body = el(doc, 'div', { class: 'tm-lab-body' });
+      var foot = el(doc, 'div', { class: 'tm-lab-foot' });
 
       if (labState.activeTab === 'rulebook') renderRulebookTab(body, foot);
       else if (labState.activeTab === 'miner') renderMinerTab(body, foot);
@@ -1293,9 +1422,72 @@
         foot.style.display = 'none';
       }
 
+      return el(doc, 'div', { class: isSeparateWindow ? 'tm-lab-win-shell' : 'tm-lab-shell' }, [head, tabs, body, foot]);
+    }
+
+    function openLabPopoutWindow() {
+      if (labPopoutWin && !labPopoutWin.closed) {
+        labPopoutWin.focus();
+        renderLabPopout();
+        return;
+      }
+      var w = window.open('', 'tm_training_lab_win', 'width=1060,height=840,resizable=yes,scrollbars=yes');
+      if (!w) {
+        if (window.TMCore) window.TMCore.showToast('Pop-up blocked — allow pop-ups or use ⬜ Popup / ▤ Sidebar mode.', 3200);
+        return;
+      }
+      labPopoutWin = w;
+      w.document.open();
+      w.document.write('<!doctype html><html><head><title>🧪 Guidelines Training Lab</title><style>body{margin:0;background:#141418;color:#f4f4f5;}' + LAB_CSS + '</style></head><body><div id="tm-lab-win-root"></div></body></html>');
+      w.document.close();
+      /* Close in-page modal cleanly once separate window opens */
+      var existingModal = document.getElementById(MODAL_ID);
+      if (existingModal) existingModal.remove();
+      labState.isOpen = true;
+      renderLabPopout();
+      w.addEventListener('beforeunload', function () {
+        labPopoutWin = null;
+        labState.isOpen = false;
+      });
+    }
+
+    function renderLabPopout() {
+      if (!labPopoutWin || labPopoutWin.closed) return;
+      var root = labPopoutWin.document.getElementById('tm-lab-win-root');
+      if (!root) return;
+      var prevBody = root.querySelector('.tm-lab-body');
+      var savedScroll = prevBody ? prevBody.scrollTop : 0;
+      root.innerHTML = '';
+      var built = buildLabShellIntoDoc(document, true);
+      /* Adopt clean live interactive tree into popout window (listeners stay attached to host engine!) */
+      root.appendChild(labPopoutWin.document.adoptNode(built));
+      var nextBody = root.querySelector('.tm-lab-body');
+      if (nextBody && savedScroll > 0) nextBody.scrollTop = savedScroll;
+    }
+
+    function renderLabModal() {
+      if (labPopoutWin && !labPopoutWin.closed) {
+        renderLabPopout();
+        return;
+      }
+      if (!labState.isOpen) return;
+      ensureLabStyle();
+      var modal = document.getElementById(MODAL_ID);
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = MODAL_ID;
+        if (window.TMCore) window.TMCore.markUI(modal);
+        modal.onclick = function (e) { if (e.target === modal && labState.viewMode === 'popup') closeLab(); };
+        document.body.appendChild(modal);
+      }
+      modal.classList.toggle('sidebar-dock', labState.viewMode === 'sidebar');
+
+      var prevBody = modal.querySelector('.tm-lab-body');
+      var savedScroll = prevBody ? prevBody.scrollTop : 0;
       modal.innerHTML = '';
-      modal.appendChild(el(document, 'div', { class: 'tm-lab-shell' }, [head, tabs, body, foot]));
-      if (savedScroll > 0) body.scrollTop = savedScroll;
+      modal.appendChild(buildLabShellIntoDoc(document, false));
+      var nextBody = modal.querySelector('.tm-lab-body');
+      if (nextBody && savedScroll > 0) nextBody.scrollTop = savedScroll;
     }
 
     function openLab(initialTab) {

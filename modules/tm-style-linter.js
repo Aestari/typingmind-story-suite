@@ -575,6 +575,88 @@
     return true;
   }
 
+  var DISMISSED_CHAT_KEY = 'tm_style_dismissed_chat_v1';
+
+  function getCurrentChatIdForDismiss() {
+    if (window.TMCore && typeof window.TMCore.getChatKey === 'function') return window.TMCore.getChatKey();
+    return (window.location.hash || window.location.pathname || 'default-chat').slice(0, 120);
+  }
+
+  function getDismissedMapForCurrentChat() {
+    var all = loadJSON(DISMISSED_CHAT_KEY, {});
+    return all[getCurrentChatIdForDismiss()] || {};
+  }
+
+  function dismissOffenceInCurrentChat(offKey) {
+    if (!offKey) return;
+    var all = loadJSON(DISMISSED_CHAT_KEY, {});
+    var ck = getCurrentChatIdForDismiss();
+    if (!all[ck]) all[ck] = {};
+    all[ck][offKey] = true;
+    saveJSON(DISMISSED_CHAT_KEY, all);
+    removeHighlightForOffence(offKey);
+    invalidateScanCache();
+    renderAllTargets(true);
+    updateToolbarBadge();
+  }
+
+  function restoreDismissedInCurrentChat() {
+    var all = loadJSON(DISMISSED_CHAT_KEY, {});
+    var ck = getCurrentChatIdForDismiss();
+    delete all[ck];
+    saveJSON(DISMISSED_CHAT_KEY, all);
+    invalidateScanCache();
+    renderAllTargets(true);
+    updateToolbarBadge();
+  }
+
+  /* Strict whole-word boundary check so "soft" never matches "softening" and "formed" never matches "transformed"/"half-formed" */
+  function hasCleanWordBoundaries(text, start, end) {
+    if (!text || start < 0 || end > text.length || end <= start) return false;
+    var slice = text.slice(start, end);
+    var startsWord = /^[A-Za-z0-9]/.test(slice);
+    var endsWord = /[A-Za-z0-9]$/.test(slice);
+    if (startsWord && start > 0) {
+      var prevCh = text.charAt(start - 1);
+      if (/[A-Za-z0-9'-]/.test(prevCh)) return false;
+    }
+    if (endsWord && end < text.length) {
+      var nextCh = text.charAt(end);
+      if (/[A-Za-z0-9'-]/.test(nextCh)) return false;
+    }
+    return true;
+  }
+
+  function isExcludedByRuleContext(rule, matchedSlice, sentenceCtx) {
+    if (!rule || !Array.isArray(rule.excludePhrases) || !rule.excludePhrases.length) return false;
+    var lowCtx = (sentenceCtx || matchedSlice || '').toLowerCase();
+    for (var i = 0; i < rule.excludePhrases.length; i++) {
+      var ex = String(rule.excludePhrases[i] || '').trim().toLowerCase();
+      if (ex && lowCtx.indexOf(ex) !== -1) return true;
+    }
+    return false;
+  }
+
+  function pickExcessOccurrencesForCard(off, visibleOccs) {
+    if (!visibleOccs || !visibleOccs.length) return;
+    /* Clear existing ticks on this card first */
+    (off.occurrences || []).forEach(function (o) { delete checkedOccurrences[o.uid]; });
+    if (visibleOccs.length <= 1) return;
+
+    /* Keep 1 well-spaced natural occurrence (or 2 if >= 6 total across multiple turns), tick clustered/excess repeats! */
+    var keepCount = visibleOccs.length >= 6 ? 2 : 1;
+    var keptIndices = {};
+    keptIndices[0] = true;
+    if (keepCount >= 2) {
+      var midIdx = Math.floor(visibleOccs.length / 2);
+      keptIndices[midIdx] = true;
+    }
+    visibleOccs.forEach(function (occ, idx) {
+      if (!keptIndices[idx]) checkedOccurrences[occ.uid] = true;
+    });
+    renderAllTargets();
+  }
+
   function isRuleEnabled(rule) {
     return Object.prototype.hasOwnProperty.call(state.ruleStates, rule.id)
       ? state.ruleStates[rule.id] !== false
@@ -1080,11 +1162,20 @@
     if (!rec) return '';
     if (typeof rec === 'string') return (rec.indexOf('[File Attachment:') === 0 && rec.length < 180) ? '' : rec;
     if (typeof rec !== 'object') return '';
-    var direct = rec.rawText || rec.extractedText || rec.fullText || rec.content || rec.text || rec.data || rec.markdown || '';
-    if (typeof direct === 'string' && direct.length > 120 && direct.indexOf('[File Attachment:') !== 0) return direct;
-    if (Array.isArray(rec.chunks) && rec.chunks.length > 0) {
-      return rec.chunks.map(function (ch) {
-        return typeof ch === 'string' ? ch : (ch && (ch.text || ch.content) ? (ch.text || ch.content) : '');
+    var direct = rec.rawText || rec.extractedText || rec.fullText || rec.content || rec.text || rec.body || rec.data || rec.markdown || '';
+    if (typeof direct === 'string' && direct.length > 80 && direct.indexOf('[File Attachment:') !== 0) return direct;
+    if (rec.file && typeof rec.file === 'object') {
+      var fromFile = extractDocTextFromRecord(rec.file);
+      if (fromFile) return fromFile;
+    }
+    if (rec.document && typeof rec.document === 'object') {
+      var fromDoc = extractDocTextFromRecord(rec.document);
+      if (fromDoc) return fromDoc;
+    }
+    var listProp = Array.isArray(rec.chunks) ? rec.chunks : (Array.isArray(rec.sections) ? rec.sections : (Array.isArray(rec.pages) ? rec.pages : null));
+    if (listProp && listProp.length > 0) {
+      return listProp.map(function (ch) {
+        return typeof ch === 'string' ? ch : (ch && (ch.text || ch.content || ch.body) ? (ch.text || ch.content || ch.body) : '');
       }).filter(Boolean).join('\n\n');
     }
     return '';
@@ -1195,6 +1286,26 @@
               var rChatList = st.get('TM_useChatList');
               var rChars = st.get('TM_useCharacters');
               var rAgents = st.get('TM_useAgents');
+              var rAllKeys = st.getAllKeys();
+
+              rAllKeys.onsuccess = function () {
+                var allKs = rAllKeys.result || [];
+                var urlText = (window.location.hash || '') + ' ' + (window.location.pathname || '') + ' ' + (window.location.search || '');
+                allKs.forEach(function (k) {
+                  var ks = String(k || '');
+                  if (ks.indexOf('CHARACTER_') === 0) {
+                    var gCh = st.get(k);
+                    gCh.onsuccess = function () { if (gCh.result) registerAgentObj(gCh.result); };
+                  } else if (ks.indexOf('CHAT_') === 0) {
+                    var bare = ks.slice(5);
+                    if (bare && urlText.indexOf(bare) !== -1) {
+                      result.activeChatId = ks;
+                      var gAct = st.get(k);
+                      gAct.onsuccess = function () { if (gAct.result && typeof gAct.result === 'object') activeChatObj = gAct.result; };
+                    }
+                  }
+                });
+              };
 
               rFolders.onsuccess = function () {
                 var v = rFolders.result;
@@ -1334,7 +1445,19 @@
       if (matchedAgent) {
         result.agentName = matchedAgent.title || matchedAgent.name || visibleAgentName || 'Assigned Agent';
         result.systemInstruction = extractLongestPromptFromObject(matchedAgent);
-        collectDocsArray(matchedAgent.documents || matchedAgent.knowledge || matchedAgent.files || matchedAgent.trainingFiles || matchedAgent.knowledgeBase);
+        collectDocsArray(
+          matchedAgent.documents ||
+          matchedAgent.knowledge ||
+          matchedAgent.files ||
+          matchedAgent.trainingFiles ||
+          matchedAgent.trainingData ||
+          matchedAgent.trainingDataIds ||
+          matchedAgent.knowledgeBase ||
+          matchedAgent.knowledgeBaseIds ||
+          matchedAgent.kbIds ||
+          matchedAgent.documentIds ||
+          matchedAgent.linkedDocuments
+        );
       }
 
       if (activeChatObj) {
@@ -1343,6 +1466,21 @@
           if (chatSys) result.systemInstruction = chatSys;
         }
         collectDocsArray(activeChatObj.documents || activeChatObj.knowledge || activeChatObj.files || activeChatObj.attachments);
+        if (activeChatObj.attachmentRegistry && typeof activeChatObj.attachmentRegistry === 'object') {
+          collectDocsArray(Object.values(activeChatObj.attachmentRegistry));
+        }
+      }
+
+      /* Fallback: if Agent has no explicit doc link yet, check if any KB doc matches Agent name or "Guideline" */
+      if (!kChunks.length && allLargeDocs.length > 0) {
+        var agLow = (result.agentName || visibleAgentName || '').toLowerCase();
+        allLargeDocs.forEach(function (d) {
+          var dn = (d.name || '').toLowerCase();
+          if ((agLow && dn.indexOf(agLow.slice(0, 12)) !== -1) || /guideline|editorial|style|writing.?rule/i.test(dn)) {
+            if (docNames.indexOf(d.name) === -1) docNames.push(d.name);
+            if (kChunks.indexOf(d.text) === -1) kChunks.push(d.text);
+          }
+        });
       }
 
       if (docNames.length > 0) result.knowledgeDocName = docNames.join(', ');
@@ -1696,28 +1834,38 @@
         var pos = 0;
         var found;
         while ((found = lowerFull.indexOf(lowerNeedle, pos)) !== -1) {
-          var matchedSlice = fullText.slice(found, found + searchNeedle.length);
-          var sentenceCtx = extractSurroundingSentence(fullText, found, found + searchNeedle.length);
-          if (!isMatchSuppressedByAllowedExamples([groupKey].concat(ruleCats), matchedSlice, sentenceCtx, null)) {
-            var idx = occs.length;
-            var tInfo = resolveTurnForOffset(found);
-            occs.push({
-              uid: groupKey + '::' + idx,
-              text: matchedSlice,
-              context: sentenceCtx,
-              contextTokens: tokenize(sentenceCtx),
-              turnIndex: tInfo.turnIndex,
-              turnNumber: tInfo.turnNumber,
-              modelName: tInfo.modelName || '',
-              totalTurns: totalTurns,
-              isLatestTurn: tInfo.isLatestTurn,
-              start: found,
-              end: found + searchNeedle.length,
-              occurrenceIndex: idx
-            });
+          var endPos = found + searchNeedle.length;
+          /* Strict whole-word boundary check: prevents "soft" matching "softening" and "formed" matching "transformed"/"half-formed" */
+          if (hasCleanWordBoundaries(fullText, found, endPos)) {
+            var matchedSlice = fullText.slice(found, endPos);
+            var sentenceCtx = extractSurroundingSentence(fullText, found, endPos);
+            if (!isExcludedByRuleContext(item, matchedSlice, sentenceCtx) && !isMatchSuppressedByAllowedExamples([groupKey].concat(ruleCats), matchedSlice, sentenceCtx, null)) {
+              var idx = occs.length;
+              var tInfo = resolveTurnForOffset(found);
+              occs.push({
+                uid: groupKey + '::' + idx,
+                text: matchedSlice,
+                context: sentenceCtx,
+                contextTokens: tokenize(sentenceCtx),
+                turnIndex: tInfo.turnIndex,
+                turnNumber: tInfo.turnNumber,
+                modelName: tInfo.modelName || '',
+                totalTurns: totalTurns,
+                isLatestTurn: tInfo.isLatestTurn,
+                start: found,
+                end: endPos,
+                occurrenceIndex: idx
+              });
+            }
           }
-          pos = found + searchNeedle.length;
+          pos = endPos;
         }
+      }
+
+      /* Respect Frequency / Overuse Cap mode if configured on a Watchlist item */
+      if (item.mode === 'cap') {
+        var minCap = parseInt(item.minPerReply || item.minPerParagraph || 3, 10);
+        if (occs.length < minCap) occs = [];
       }
 
       if (occs.length > 0) {
@@ -1757,36 +1905,40 @@
           for (var pIdx = 0; pIdx < paraParts.length; pIdx++) {
             var segment = paraParts[pIdx];
             if (pIdx % 2 === 0 && segment.trim()) {
-              var pMatches = segment.match(rx);
-              if (pMatches && pMatches.length >= rule.minPerParagraph) {
-                var localRx = new RegExp(rx.source, rx.flags.indexOf('g') !== -1 ? rx.flags : (rx.flags + 'g'));
-                var pm;
-                while ((pm = localRx.exec(segment)) !== null) {
-                  if (!pm[0]) { localRx.lastIndex++; continue; }
-                  var absStart = paraCursor + pm.index;
-                  var absEnd = absStart + pm[0].length;
-                  var sCtx = extractSurroundingSentence(fullText, absStart, absEnd);
-                  if (!isMatchSuppressedByAllowedExamples(allowKeys, pm[0], sCtx, rule)) {
-                    var normKey = pm[0].toLowerCase();
-                    var idxInDoc = seenCountByNorm[normKey] || 0;
-                    seenCountByNorm[normKey] = idxInDoc + 1;
-                    var tInfoP = resolveTurnForOffset(absStart);
-                    occs.push({
-                      uid: rule.id + '::' + occs.length,
-                      text: pm[0],
-                      context: sCtx,
-                      contextTokens: tokenize(sCtx),
-                      turnIndex: tInfoP.turnIndex,
-                      turnNumber: tInfoP.turnNumber,
-                      modelName: tInfoP.modelName || '',
-                      totalTurns: totalTurns,
-                      isLatestTurn: tInfoP.isLatestTurn,
-                      start: absStart,
-                      end: absEnd,
-                      occurrenceIndex: idxInDoc
-                    });
-                  }
-                }
+              var localRx = new RegExp(rx.source, rx.flags.indexOf('g') !== -1 ? rx.flags : (rx.flags + 'g'));
+              var pm;
+              var validInPara = [];
+              while ((pm = localRx.exec(segment)) !== null) {
+                if (!pm[0]) { localRx.lastIndex++; continue; }
+                var absStart = paraCursor + pm.index;
+                var absEnd = absStart + pm[0].length;
+                if (!hasCleanWordBoundaries(fullText, absStart, absEnd)) continue;
+                var sCtx = extractSurroundingSentence(fullText, absStart, absEnd);
+                if (isExcludedByRuleContext(rule, pm[0], sCtx)) continue;
+                if (isMatchSuppressedByAllowedExamples(allowKeys, pm[0], sCtx, rule)) continue;
+                validInPara.push({ text: pm[0], start: absStart, end: absEnd, ctx: sCtx });
+              }
+              if (validInPara.length >= rule.minPerParagraph) {
+                validInPara.forEach(function (vHit) {
+                  var normKey = vHit.text.toLowerCase();
+                  var idxInDoc = seenCountByNorm[normKey] || 0;
+                  seenCountByNorm[normKey] = idxInDoc + 1;
+                  var tInfoP = resolveTurnForOffset(vHit.start);
+                  occs.push({
+                    uid: rule.id + '::' + occs.length,
+                    text: vHit.text,
+                    context: vHit.ctx,
+                    contextTokens: tokenize(vHit.ctx),
+                    turnIndex: tInfoP.turnIndex,
+                    turnNumber: tInfoP.turnNumber,
+                    modelName: tInfoP.modelName || '',
+                    totalTurns: totalTurns,
+                    isLatestTurn: tInfoP.isLatestTurn,
+                    start: vHit.start,
+                    end: vHit.end,
+                    occurrenceIndex: idxInDoc
+                  });
+                });
               }
             }
             paraCursor += segment.length;
@@ -1797,7 +1949,9 @@
             if (!m[0]) { rx.lastIndex++; continue; }
             var absS = m.index;
             var absE = m.index + m[0].length;
+            if (!hasCleanWordBoundaries(fullText, absS, absE)) continue;
             var sCtx2 = extractSurroundingSentence(fullText, absS, absE);
+            if (isExcludedByRuleContext(rule, m[0], sCtx2)) continue;
             if (!isMatchSuppressedByAllowedExamples(allowKeys, m[0], sCtx2, rule)) {
               var normKey2 = m[0].toLowerCase();
               var idxInDoc2 = seenCountByNorm[normKey2] || 0;
@@ -1818,6 +1972,12 @@
                 occurrenceIndex: idxInDoc2
               });
             }
+          }
+          /* Enforce Overuse Cap per Reply if rule.minPerReply > 1 */
+          if (rule.minPerReply && rule.minPerReply > 1 && occs.length > 0) {
+            var countByTurn = {};
+            occs.forEach(function (o) { countByTurn[o.turnIndex] = (countByTurn[o.turnIndex] || 0) + 1; });
+            occs = occs.filter(function (o) { return countByTurn[o.turnIndex] >= rule.minPerReply; });
           }
         }
 
@@ -1908,15 +2068,14 @@
             var later = survivingOccs[b];
             if (later.turnIndex <= earlier.turnIndex) continue;
             var lCtxNorm = (later.context || later.text || '').toLowerCase().trim();
-            if (eCtxNorm === lCtxNorm || (eCtxNorm.length >= 18 && (lCtxNorm.indexOf(eCtxNorm) !== -1 || eCtxNorm.indexOf(lCtxNorm) !== -1))) {
-              earlier.isSupersededDuplicate = true;
-              break;
+            var isDup = (eCtxNorm === lCtxNorm || (eCtxNorm.length >= 18 && (lCtxNorm.indexOf(eCtxNorm) !== -1 || eCtxNorm.indexOf(lCtxNorm) !== -1)));
+            if (!isDup && earlier.contextTokens && later.contextTokens && earlier.contextTokens.length >= 3) {
+              if (jaccardSimilarity(earlier.contextTokens, later.contextTokens) >= 0.72) isDup = true;
             }
-            if (earlier.contextTokens && later.contextTokens && earlier.contextTokens.length >= 3) {
-              if (jaccardSimilarity(earlier.contextTokens, later.contextTokens) >= 0.72) {
-                earlier.isSupersededDuplicate = true;
-                break;
-              }
+            if (isDup) {
+              earlier.isSupersededDuplicate = true;
+              later.carriedOverCount = (later.carriedOverCount || 0) + 1;
+              break;
             }
           }
         }
@@ -1936,7 +2095,11 @@
       }
     });
 
-    return { offences: mergedResults, totalTurns: totalTurns };
+    /* Filter out any rules the user marked "🙈 Fine in This Chat" */
+    var dismissedMap = getDismissedMapForCurrentChat();
+    var visibleResults = mergedResults.filter(function (r) { return !dismissedMap[r.key]; });
+
+    return { offences: visibleResults, totalTurns: totalTurns };
   }
 
 function stripExistingPatchFromPromptText(text) {
@@ -2613,6 +2776,17 @@ function stripExistingPatchFromPromptText(text) {
         onclick: function () { showAllDuplicateTurnsGlobal = !showAllDuplicateTurnsGlobal; renderAllTargets(); }
       }));
     }
+    var dismissedCount = Object.keys(getDismissedMapForCurrentChat()).length;
+    if (dismissedCount > 0) {
+      leftScopeBtns.push(el(doc, 'button', {
+        type: 'button',
+        class: 'tm-sl-mode-btn',
+        style: { borderColor: 'rgba(161,161,170,0.45)', color: '#d4d4d8' },
+        title: 'Restore rules you marked "Fine in This Chat"',
+        text: '🙈 ' + dismissedCount + ' Fine Here (Restore)',
+        onclick: function () { restoreDismissedInCurrentChat(); }
+      }));
+    }
 
     subbar.appendChild(el(doc, 'div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } }, leftScopeBtns));
 
@@ -2799,32 +2973,28 @@ function stripExistingPatchFromPromptText(text) {
             }
           }));
         }
+        if (visibleOccs.length >= 3) {
+          rightBadges.push(el(doc, 'button', {
+            type: 'button',
+            class: 'tm-sl-mode-btn',
+            style: { borderColor: 'rgba(56, 189, 248, 0.45)', color: '#7dd3fc' },
+            text: '🎲 Pick Excess',
+            title: 'Keep 1–2 well-spaced natural uses untouched and tick only the excess repeats for variety rewriting',
+            onclick: function (e) {
+              e.stopPropagation();
+              pickExcessOccurrencesForCard(off, visibleOccs);
+            }
+          }));
+        }
         rightBadges.push(el(doc, 'button', {
           type: 'button',
           class: 'tm-sl-mode-btn',
-          text: '📌 Flag T3',
-          title: 'Explicitly log this passage into Tier 3 (Personal Flags) for AI Distillation',
+          text: '🙈 Fine Here',
+          title: 'Dismiss this rule for THIS chat only (does not delete the rule globally)',
           onclick: function (e) {
             e.stopPropagation();
-            var snip = (off.snippet || '').trim();
-            addViolationExampleToCategories([off.category || off.title], snip, 'Catcher Flag (T3)');
-            if (snip && !findWatchlistMatch(snip)) {
-              state.watchlist.unshift({
-                id: 'wl-' + Date.now(),
-                phrase: snip.slice(0, 260),
-                rules: [off.category || off.title],
-                tier: 3,
-                source: 'catcher',
-                note: off.guidance || 'Flagged from Offence Catcher',
-                strikes: 1,
-                tokens: tokenize(snip),
-                pattern: detectStructuralPattern(snip),
-                lastSeen: Date.now()
-              });
-              saveAllState();
-              renderAllTargets(true);
-            }
-            if (window.TMCore) window.TMCore.showToast('🟡 Logged to Tier 3 Personal Flags', 2000);
+            dismissOffenceInCurrentChat(off.key);
+            if (window.TMCore) window.TMCore.showToast('🙈 Dismissed for this chat only (click Restore anytime)', 2200);
           }
         }));
       }
@@ -2917,6 +3087,14 @@ function stripExistingPatchFromPromptText(text) {
               style: { background: 'rgba(129, 140, 248, 0.16)', color: '#c7d2fe', borderColor: 'rgba(129, 140, 248, 0.36)' },
               title: 'Generated by ' + occObj.modelName,
               text: '🤖 ' + shortModel
+            }));
+          }
+          if (occObj.carriedOverCount && !showDupesForCard) {
+            pillChildren.push(el(doc, 'span', {
+              class: 'tm-sl-occ-turn',
+              style: { background: 'rgba(245, 158, 11, 0.18)', color: '#fcd34d' },
+              title: 'Also appears in ' + occObj.carriedOverCount + ' earlier draft turn(s) — click "🔁 +earlier turn" to jump to both locations',
+              text: (occObj.carriedOverCount + 1) + ' turns'
             }));
           }
           pillChildren.push(snipEl);
@@ -3774,6 +3952,8 @@ function stripExistingPatchFromPromptText(text) {
     getRuleTier: getRuleTier,
     getOffenceTier: getOffenceTier,
     setWatchlistItemTier: setWatchlistItemTier,
+    dismissOffenceInCurrentChat: dismissOffenceInCurrentChat,
+    restoreDismissedInCurrentChat: restoreDismissedInCurrentChat,
     openTrainingLab: openTrainingLabModal,
     state: state,
     el: el,

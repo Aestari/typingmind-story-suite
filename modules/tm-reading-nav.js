@@ -874,56 +874,65 @@
   })();
 
   /* =====================================================================
-     SUB-MODULE 4: SMOOTH TOP / LATEST THREAD JUMP ARROWS (↑ / ↓)
+     SUB-MODULE 4: ANTIGRAVITY-STYLE CENTERED AUTO-FADING JUMP ARROWS (↑ / ↓)
      ===================================================================== */
   var ScrollJumpNav = (function () {
     var STYLE_ID = 'tm-jump-nav-style';
-    var WRAP_ID = 'tm-jump-nav-wrap';
+    var TOP_BTN_ID = 'tm-jump-top-btn';
+    var BOT_BTN_ID = 'tm-jump-bottom-btn';
     var boundScroller = null;
     var scrollHandler = null;
+    var scrollerResizeObs = null;
+
+    /* Velocity tracking state for reading-pace vs fast-scroll detection */
+    var winStartTs = 0;
+    var winStartTop = 0;
+    var fastUpUntil = 0;
+    var fastDownUntil = 0;
+    var fadeTimer = null;
+    var hoverTop = false;
+    var hoverBot = false;
 
     var jumpCSS = [
-      '#' + WRAP_ID + ' {',
+      '#' + TOP_BTN_ID + ', #' + BOT_BTN_ID + ' {',
       '  position: fixed;',
-      '  right: 16px;',
-      '  bottom: 118px;',
+      '  transform: translateX(-50%);',
       '  z-index: 9420;',
-      '  display: none;',
-      '  flex-direction: column;',
-      '  gap: 6px;',
-      '  padding: 4px;',
-      '  border-radius: 999px;',
-      '  background: rgba(20, 20, 24, 0.78);',
-      '  border: 1px solid rgba(255, 255, 255, 0.16);',
-      '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);',
-      '  backdrop-filter: blur(6px);',
-      '  transition: opacity 0.16s, right 0.2s;',
-      '}',
-      '#' + WRAP_ID + '.visible { display: flex; }',
-      'body.tm-linter-sidebar-open #' + WRAP_ID + ' { right: calc(var(--tm-sl-sidebar-w, 460px) + 16px); }',
-      'body.tm-sidedock-open #' + WRAP_ID + ' { right: calc(var(--tm-sidedock-w, 420px) + 16px); }',
-      'body.tm-split-host-active #' + WRAP_ID + ' { display: none !important; }',
-      '.tm-jump-btn {',
-      '  width: 32px;',
-      '  height: 32px;',
+      '  width: 34px;',
+      '  height: 34px;',
       '  border-radius: 50%;',
-      '  border: 1px solid rgba(255, 255, 255, 0.14);',
-      '  background: rgba(39, 39, 42, 0.9);',
+      '  border: 1px solid rgba(255, 255, 255, 0.18);',
+      '  background: rgba(24, 24, 28, 0.84);',
       '  color: #e4e4e7;',
-      '  font-size: 15px;',
+      '  font-size: 16px;',
       '  font-weight: 700;',
       '  line-height: 1;',
       '  cursor: pointer;',
       '  display: inline-flex;',
       '  align-items: center;',
       '  justify-content: center;',
-      '  transition: background-color 0.14s, color 0.14s, opacity 0.14s, border-color 0.14s;',
+      '  backdrop-filter: blur(8px);',
+      '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.52);',
+      '  opacity: 0;',
+      '  pointer-events: none;',
+      '  transition: opacity 0.24s ease, background-color 0.15s, border-color 0.15s, transform 0.16s;',
       '}',
-      '.tm-jump-btn:hover:not(:disabled) { background: rgba(56, 189, 248, 0.28); border-color: rgba(56, 189, 248, 0.65); color: #fff; }',
-      '.tm-jump-btn:disabled { opacity: 0.26; cursor: default; }',
+      '#' + TOP_BTN_ID + '.tm-jump-show, #' + BOT_BTN_ID + '.tm-jump-show {',
+      '  opacity: 0.78;',
+      '  pointer-events: auto;',
+      '}',
+      '#' + TOP_BTN_ID + '.tm-jump-show:hover, #' + BOT_BTN_ID + '.tm-jump-show:hover {',
+      '  opacity: 1;',
+      '  background: rgba(39, 39, 46, 0.96);',
+      '  border-color: rgba(56, 189, 248, 0.65);',
+      '  color: #ffffff;',
+      '  transform: translateX(-50%) scale(1.06);',
+      '}',
+      'body.tm-split-host-active #' + TOP_BTN_ID + ', body.tm-split-host-active #' + BOT_BTN_ID + ' {',
+      '  display: none !important;',
+      '}',
       '@media (max-width: 639px) {',
-      '  #' + WRAP_ID + ' { right: 8px; bottom: 104px; padding: 3px; opacity: 0.84; }',
-      '  .tm-jump-btn { width: 28px; height: 28px; font-size: 13px; }',
+      '  #' + TOP_BTN_ID + ', #' + BOT_BTN_ID + ' { width: 30px; height: 30px; font-size: 14px; }',
       '}'
     ].join('\n');
 
@@ -938,91 +947,170 @@
 
     function getChatScroller() {
       var mid = document.querySelector('[data-element-id="chat-space-middle-part"]');
-      if (mid && mid.scrollHeight > mid.clientHeight + 60) return mid;
+      if (mid && mid.scrollHeight > mid.clientHeight + 80) return mid;
       var bg = document.querySelector('[data-element-id="chat-space-background"]') || document.querySelector('main');
-      if (bg && bg.scrollHeight > bg.clientHeight + 60) return bg;
+      if (bg && bg.scrollHeight > bg.clientHeight + 80) return bg;
       return mid || document.scrollingElement || document.documentElement;
     }
 
-    function ensureJumpWrap() {
-      if (!document.body) return null;
-      if (Core && Core.isSplitChild) return null;
-      var wrap = document.getElementById(WRAP_ID);
-      if (!wrap) {
-        ensureJumpStyle();
-        wrap = document.createElement('div');
-        wrap.id = WRAP_ID;
-        markUI(wrap);
-
-        var topBtn = document.createElement('button');
+    function ensureButtons() {
+      if (!document.body || (Core && Core.isSplitChild)) return null;
+      ensureJumpStyle();
+      var topBtn = document.getElementById(TOP_BTN_ID);
+      if (!topBtn) {
+        topBtn = document.createElement('button');
         topBtn.type = 'button';
-        topBtn.className = 'tm-jump-btn';
-        topBtn.id = 'tm-jump-top-btn';
+        topBtn.id = TOP_BTN_ID;
         topBtn.title = 'Jump to Top of Thread';
         topBtn.setAttribute('aria-label', 'Jump to Top of Thread');
         topBtn.textContent = '↑';
+        markUI(topBtn);
+        topBtn.addEventListener('mouseenter', function () { hoverTop = true; });
+        topBtn.addEventListener('mouseleave', function () { hoverTop = false; scheduleFadeRefresh(1400); });
         topBtn.onclick = function (e) {
           e.stopPropagation();
           var sc = getChatScroller();
           if (sc && typeof sc.scrollTo === 'function') sc.scrollTo({ top: 0, behavior: 'smooth' });
           else if (sc) sc.scrollTop = 0;
         };
+        document.body.appendChild(topBtn);
+      }
 
-        var botBtn = document.createElement('button');
+      var botBtn = document.getElementById(BOT_BTN_ID);
+      if (!botBtn) {
+        botBtn = document.createElement('button');
         botBtn.type = 'button';
-        botBtn.className = 'tm-jump-btn';
-        botBtn.id = 'tm-jump-bottom-btn';
+        botBtn.id = BOT_BTN_ID;
         botBtn.title = 'Jump to Latest Message';
         botBtn.setAttribute('aria-label', 'Jump to Latest Message');
         botBtn.textContent = '↓';
+        markUI(botBtn);
+        botBtn.addEventListener('mouseenter', function () { hoverBot = true; });
+        botBtn.addEventListener('mouseleave', function () { hoverBot = false; scheduleFadeRefresh(1400); });
         botBtn.onclick = function (e) {
           e.stopPropagation();
           var sc = getChatScroller();
           if (sc && typeof sc.scrollTo === 'function') sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
           else if (sc) sc.scrollTop = sc.scrollHeight;
         };
-
-        wrap.appendChild(topBtn);
-        wrap.appendChild(botBtn);
-        document.body.appendChild(wrap);
+        document.body.appendChild(botBtn);
       }
-      return wrap;
+      return { topBtn: topBtn, botBtn: botBtn };
     }
 
-    function updateJumpState() {
+    function scheduleFadeRefresh(ms) {
+      if (fadeTimer) clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(function () {
+        fadeTimer = null;
+        updateJumpState(false);
+      }, ms || 2100);
+    }
+
+    function positionButtonsOverChat(sc, topBtn, botBtn) {
+      var rect = (sc && sc.getBoundingClientRect) ? sc.getBoundingClientRect() : { left: 0, width: window.innerWidth, top: 48, bottom: window.innerHeight - 96 };
+      if (!rect.width || rect.width < 120) return false;
+      var cx = Math.round(rect.left + rect.width / 2);
+      var topY = Math.max(54, Math.round(rect.top + 14));
+      var botY = Math.min(window.innerHeight - 86, Math.round(rect.bottom - 44));
+      topBtn.style.left = cx + 'px';
+      topBtn.style.top = topY + 'px';
+      botBtn.style.left = cx + 'px';
+      botBtn.style.top = botY + 'px';
+      return true;
+    }
+
+    function updateJumpState(fromScrollEvent) {
       if (Core && Core.isSplitChild) return;
-      var wrap = ensureJumpWrap();
-      if (!wrap) return;
+      var btns = ensureButtons();
+      if (!btns) return;
 
       var onChat = !Core || typeof Core.isChatPageVisible !== 'function' || Core.isChatPageVisible();
       var sc = getChatScroller();
-      var canScroll = !!(onChat && sc && (sc.scrollHeight - sc.clientHeight > 140));
-      wrap.classList.toggle('visible', canScroll);
-      if (!canScroll) return;
+      var maxScroll = sc ? (sc.scrollHeight - sc.clientHeight) : 0;
+      var canScroll = !!(onChat && sc && maxScroll > 180);
+
+      if (!canScroll) {
+        btns.topBtn.classList.remove('tm-jump-show');
+        btns.botBtn.classList.remove('tm-jump-show');
+        return;
+      }
 
       if (sc !== boundScroller) {
         if (boundScroller && scrollHandler) {
           try { boundScroller.removeEventListener('scroll', scrollHandler); } catch (e) {}
         }
+        if (scrollerResizeObs) {
+          try { scrollerResizeObs.disconnect(); } catch (e) {}
+          scrollerResizeObs = null;
+        }
         boundScroller = sc;
-        scrollHandler = function () { updateJumpState(); };
+        winStartTop = sc.scrollTop;
+        winStartTs = Date.now();
+        scrollHandler = function () { updateJumpState(true); };
         try { boundScroller.addEventListener('scroll', scrollHandler, { passive: true }); } catch (e) {}
+        if (window.ResizeObserver) {
+          try {
+            scrollerResizeObs = new ResizeObserver(function () { updateJumpState(false); });
+            scrollerResizeObs.observe(boundScroller);
+          } catch (e) {}
+        }
       }
 
-      var topBtn = document.getElementById('tm-jump-top-btn');
-      var botBtn = document.getElementById('tm-jump-bottom-btn');
-      if (topBtn) topBtn.disabled = sc.scrollTop < 100;
-      if (botBtn) botBtn.disabled = (sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 100;
+      if (!positionButtonsOverChat(sc, btns.topBtn, btns.botBtn)) {
+        btns.topBtn.classList.remove('tm-jump-show');
+        btns.botBtn.classList.remove('tm-jump-show');
+        return;
+      }
+
+      var now = Date.now();
+      var curTop = sc.scrollTop;
+      var distFromBottom = Math.max(0, maxScroll - curTop);
+
+      if (fromScrollEvent) {
+        var dt = now - winStartTs;
+        var dy = curTop - winStartTop;
+        if (dt > 240) {
+          winStartTs = now;
+          winStartTop = curTop;
+        } else if (Math.abs(dy) >= 180) {
+          /* Fast scroll detected -> reveal directional arrow for ~2.1s */
+          if (dy < 0) {
+            fastUpUntil = now + 2100;
+            fastDownUntil = 0;
+          } else {
+            fastDownUntil = now + 2100;
+            fastUpUntil = 0;
+          }
+          winStartTs = now;
+          winStartTop = curTop;
+          scheduleFadeRefresh(2150);
+        }
+      }
+
+      var atTop = curTop < 90;
+      var atBottom = distFromBottom < 90;
+
+      /* Show ↑ at the very bottom OR when fast-scrolling upward (never at the very top!) */
+      var showTop = !atTop && (atBottom || hoverTop || now < fastUpUntil);
+      /* Show ↓ at the very top OR when fast-scrolling downward (never at the very bottom!) */
+      var showBot = !atBottom && (atTop || hoverBot || now < fastDownUntil);
+
+      btns.topBtn.classList.toggle('tm-jump-show', showTop);
+      btns.botBtn.classList.toggle('tm-jump-show', showBot);
     }
 
     function init() {
       if (Core && Core.isSplitChild) return;
-      updateJumpState();
+      updateJumpState(false);
       if (Core) {
-        Core.onDomChange('tm-scroll-jump-nav', updateJumpState, { debounce: 300, pauseDuringStream: true });
-        Core.onChatChange('tm-scroll-jump-nav', function () { setTimeout(updateJumpState, 220); });
+        Core.onDomChange('tm-scroll-jump-nav', function () { updateJumpState(false); }, { debounce: 300, pauseDuringStream: true });
+        Core.onChatChange('tm-scroll-jump-nav', function () {
+          fastUpUntil = 0;
+          fastDownUntil = 0;
+          setTimeout(function () { updateJumpState(false); }, 240);
+        });
       }
-      window.addEventListener('resize', updateJumpState);
+      window.addEventListener('resize', function () { updateJumpState(false); });
     }
 
     return { init: init };
