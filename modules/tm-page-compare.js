@@ -22,8 +22,12 @@
   var activeTurnIdx = 1;
   var totalPages = 2;
   var numCols = 2; // 2 or 3
-  var linkedMode = true; // true = consecutive pages + locked column arrows + big far-edge arrows
+  var linkedMode = true; // true = Sequential Pages (1, 2, 3...) + locked column arrows + big far-edge arrows
   var diffMode = false; // live sentence/phrase diff highlights across columns
+  var syncScrollMode = false; // live synced scrolling across columns
+  var isSyncingScroll = false;
+  var scrollCleanupFns = [];
+  var ancestorPathPrefix = ''; // e.g. "1:9,2:1" when splitting a follow-up turn > 1
   var diffRefreshTimer = null;
   var windowStartPage = 1;
   var paneIframes = []; // [iframe2] or [iframe2, iframe3]
@@ -164,29 +168,29 @@
     '  position: fixed;',
     '  top: 50%;',
     '  transform: translateY(-50%);',
-    '  z-index: 9660;',
-    '  width: 30px;',
-    '  height: 92px;',
+    '  z-index: 9700;',
+    '  width: 36px;',
+    '  height: 96px;',
     '  border-radius: 10px;',
-    '  border: 1px solid rgba(56,189,248,0.45);',
-    '  background: rgba(20,20,26,0.78);',
-    '  color: #e0f2fe;',
-    '  font-size: 26px;',
+    '  border: 1.5px solid #38bdf8;',
+    '  background: rgba(14, 165, 233, 0.32);',
+    '  color: #ffffff;',
+    '  font-size: 30px;',
     '  font-weight: 700;',
     '  line-height: 1;',
     '  cursor: pointer;',
     '  display: flex;',
     '  align-items: center;',
     '  justify-content: center;',
-    '  backdrop-filter: blur(4px);',
-    '  box-shadow: 0 6px 20px rgba(0,0,0,0.55);',
+    '  backdrop-filter: blur(6px);',
+    '  box-shadow: 0 6px 24px rgba(0,0,0,0.65);',
     '  transition: background-color 0.14s, opacity 0.14s, transform 0.12s;',
     '  user-select: none;',
     '}',
-    '.tm-split-edge-arrow:hover:not(:disabled) { background: rgba(2,132,199,0.88); color: #fff; border-color: #7dd3fc; }',
-    '.tm-split-edge-arrow:disabled { opacity: 0.25; cursor: default; }',
-    '#' + LEFT_ARROW_ID + ' { left: calc(var(--tm-split-left, 0px) + 6px); }',
-    '#' + RIGHT_ARROW_ID + ' { right: 6px; }'
+    '.tm-split-edge-arrow:hover:not(:disabled) { background: rgba(2,132,199,0.92); color: #fff; border-color: #bae6fd; transform: translateY(-50%) scale(1.04); }',
+    '.tm-split-edge-arrow:disabled { opacity: 0.24; cursor: default; border-color: rgba(255,255,255,0.2); background: rgba(24,24,27,0.55); }',
+    '#' + LEFT_ARROW_ID + ' { left: calc(var(--tm-split-left, 0px) + 8px); }',
+    '#' + RIGHT_ARROW_ID + ' { right: 16px; }'
   ].join('\n');
 
   function ensureStyle() {
@@ -200,11 +204,14 @@
 
   function buildChildPaneUrl(paneNum, turnIdx, targetPage) {
     var cleanSearch = (window.location.search || '')
-      .replace(/([?&])tm_split_(?:pane|turn|page|linked)=\d+(&?)/g, function (_m, p1, p2) {
+      .replace(/([?&])tm_split_(?:pane|turn|page|linked|path)=[^&]*(&?)/g, function (_m, p1, p2) {
         return p1 === '?' && p2 ? '?' : (p2 ? p1 : '');
       })
       .replace(/\?$/, '');
     var sep = cleanSearch ? '&' : '?';
+    var fullPath = ancestorPathPrefix
+      ? (ancestorPathPrefix + ',' + turnIdx + ':' + targetPage)
+      : (turnIdx + ':' + targetPage);
     return (
       window.location.origin +
       window.location.pathname +
@@ -213,9 +220,93 @@
       'tm_split_pane=' + paneNum +
       '&tm_split_turn=' + turnIdx +
       '&tm_split_page=' + targetPage +
+      '&tm_split_path=' + encodeURIComponent(fullPath) +
       '&tm_split_linked=' + (linkedMode ? '1' : '0') +
       (window.location.hash || '')
     );
+  }
+
+  /* --- Synced Scrolling Across Host Column 1 & Live Child Iframes --- */
+  function findScrollContainerInDoc(doc) {
+    if (!doc) return null;
+    var msgCont = doc.querySelector('[data-element-id="chat-messages-container"]');
+    var cur = msgCont;
+    while (cur && cur !== doc.body && cur !== doc.documentElement) {
+      var st = doc.defaultView ? doc.defaultView.getComputedStyle(cur) : null;
+      if (st && /(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 20) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    var wrap = doc.querySelector('[data-element-id="chat-space-wrapper"]');
+    if (wrap && wrap.scrollHeight > wrap.clientHeight + 20) return wrap;
+    return doc.scrollingElement || doc.documentElement;
+  }
+
+  function detachSyncScrollListeners() {
+    scrollCleanupFns.forEach(function (fn) { try { fn(); } catch (e) {} });
+    scrollCleanupFns = [];
+  }
+
+  function alignAllColumnsToActiveTurn() {
+    if (Core && typeof Core.scrollToTurn === 'function') {
+      Core.scrollToTurn(activeTurnIdx);
+    }
+    paneIframes.forEach(function (ifr) {
+      try {
+        if (ifr && ifr.contentWindow) {
+          ifr.contentWindow.postMessage({ type: 'TM_SPLIT_SCROLL_TO_TURN', turnIdx: activeTurnIdx }, window.location.origin);
+        }
+      } catch (e) {}
+    });
+  }
+
+  function attachSyncScrollListeners(alignNow) {
+    detachSyncScrollListeners();
+    if (!splitActive || !syncScrollMode) return;
+
+    if (alignNow) {
+      alignAllColumnsToActiveTurn();
+    }
+
+    var docs = [document];
+    paneIframes.forEach(function (ifr) {
+      try { if (ifr && ifr.contentDocument) docs.push(ifr.contentDocument); } catch (e) {}
+    });
+
+    function bindScroller(sourceDoc) {
+      var scroller = findScrollContainerInDoc(sourceDoc);
+      if (!scroller) return;
+      var targetObj = (scroller === sourceDoc.scrollingElement || scroller === sourceDoc.documentElement)
+        ? sourceDoc.defaultView
+        : scroller;
+      if (!targetObj) return;
+
+      var onScroll = function () {
+        if (!syncScrollMode || isSyncingScroll) return;
+        var sEl = findScrollContainerInDoc(sourceDoc);
+        if (!sEl) return;
+        var maxS = sEl.scrollHeight - sEl.clientHeight;
+        if (maxS <= 0) return;
+        var ratio = sEl.scrollTop / maxS;
+        isSyncingScroll = true;
+        docs.forEach(function (otherDoc) {
+          if (otherDoc === sourceDoc) return;
+          var oEl = findScrollContainerInDoc(otherDoc);
+          if (!oEl) return;
+          var oMax = oEl.scrollHeight - oEl.clientHeight;
+          if (oMax > 0) oEl.scrollTop = Math.round(ratio * oMax);
+        });
+        setTimeout(function () { isSyncingScroll = false; }, 24);
+      };
+
+      targetObj.addEventListener('scroll', onScroll, { passive: true });
+      scrollCleanupFns.push(function () {
+        targetObj.removeEventListener('scroll', onScroll);
+      });
+    }
+
+    docs.forEach(bindScroller);
   }
 
   function syncSplitGeometry() {
@@ -430,6 +521,10 @@
       ifr.className = 'tm-split-iframe';
       ifr.setAttribute('data-tm-split-pane', String(paneNum));
       ifr.src = buildChildPaneUrl(paneNum, activeTurnIdx, initPg);
+      ifr.addEventListener('load', function () {
+        if (syncScrollMode) setTimeout(function () { attachSyncScrollListeners(true); }, 900);
+        if (diffMode) scheduleDiffRefresh(1100);
+      });
       wrap.appendChild(ifr);
       paneIframes.push(ifr);
     }
@@ -450,8 +545,8 @@
       var endPage = Math.min(totalPages, windowStartPage + numCols - 1);
       var lbl = document.createElement('strong');
       lbl.textContent = linkedMode
-        ? ('⫴ Live Split (Turn #' + activeTurnIdx + ' • Pages ' + windowStartPage + '–' + endPage + ' of ' + totalPages + ')')
-        : ('⫴ Live Split (Turn #' + activeTurnIdx + ' • Independent Mode)');
+        ? ('⫴ Turn #' + activeTurnIdx + ' • Pages ' + windowStartPage + '–' + endPage + ' of ' + totalPages)
+        : ('⫴ Turn #' + activeTurnIdx + ' • Independent Mode');
       leftGrp.appendChild(lbl);
 
       var btn2 = document.createElement('button');
@@ -500,13 +595,27 @@
         renderTopbarAndArrows();
       };
 
+      var syncScrollBtn = document.createElement('button');
+      syncScrollBtn.type = 'button';
+      syncScrollBtn.className = 'tm-sp-btn' + (syncScrollMode ? ' active' : '');
+      syncScrollBtn.title = syncScrollMode
+        ? 'Sync Scroll ON (click to unlink scrolling without resetting positions)'
+        : 'Sync Scroll OFF (click to align all columns and scroll them together)';
+      syncScrollBtn.textContent = syncScrollMode ? '🔗 Sync Scroll: ON' : '🔗 Sync Scroll';
+      syncScrollBtn.onclick = function () {
+        syncScrollMode = !syncScrollMode;
+        if (syncScrollMode) attachSyncScrollListeners(true);
+        else detachSyncScrollListeners();
+        renderTopbarAndArrows();
+      };
+
       var modeBtn = document.createElement('button');
       modeBtn.type = 'button';
       modeBtn.className = 'tm-sp-btn' + (linkedMode ? ' active' : '');
       modeBtn.title = linkedMode
-        ? 'Linked: Individual column arrows are locked; use big ‹ › edge arrows. Click for Independent mode.'
-        : 'Independent: Every column navigates freely on its own. Click to lock consecutive pages.';
-      modeBtn.textContent = linkedMode ? '🔗 Linked' : '🔓 Independent';
+        ? 'Sequential Pages: Columns stay strictly 1, 2, 3… controlled by big ‹ › edge arrows. Click for Independent mode.'
+        : 'Independent: Every column navigates freely on its own. Click to switch back to Sequential Pages.';
+      modeBtn.textContent = linkedMode ? '📑 Sequential Pages' : '🔓 Independent';
       modeBtn.onclick = function () {
         linkedMode = !linkedMode;
         if (linkedMode) syncLinkedPagesToAllColumns(0);
@@ -522,6 +631,7 @@
       exitBtn.textContent = '✕ Exit Split';
       exitBtn.onclick = closeLiveSplit;
 
+      rightGrp.appendChild(syncScrollBtn);
       rightGrp.appendChild(diffBtn);
       rightGrp.appendChild(modeBtn);
       rightGrp.appendChild(exitBtn);
@@ -530,11 +640,11 @@
       topbar.appendChild(rightGrp);
     }
 
-    /* Big Far-Left & Far-Right Edge Arrows (visible in Linked/Consecutive mode!) */
+    /* Big Far-Left & Far-Right Edge Arrows (ALWAYS visible in Sequential Pages mode!) */
     var leftArr = document.getElementById(LEFT_ARROW_ID);
     var rightArr = document.getElementById(RIGHT_ARROW_ID);
 
-    if (linkedMode && totalPages > numCols) {
+    if (linkedMode && totalPages > 1) {
       if (!leftArr) {
         leftArr = document.createElement('button');
         leftArr.id = LEFT_ARROW_ID;
@@ -577,9 +687,12 @@
   }
 
   function closeLiveSplit() {
+    detachSyncScrollListeners();
+    syncScrollMode = false;
     clearAllLiveDiffs();
     diffMode = false;
     splitActive = false;
+    ancestorPathPrefix = '';
     paneIframes = [];
     if (Core && typeof Core.setNativePagersLocked === 'function') {
       Core.setNativePagersLocked(false);
@@ -654,8 +767,20 @@
     numCols = (window.innerWidth >= 1360 && totalPages >= 3) ? 3 : 2;
     linkedMode = totalPages > 1;
     diffMode = false;
-    /* Position window so current page is included (e.g. if on 13/13 with 3 cols -> 11 | 12 | 13!) */
-    windowStartPage = Math.max(1, Math.min(currentPg - (numCols - 1), Math.max(1, totalPages - numCols + 1)));
+    syncScrollMode = false;
+
+    /* Capture ancestor branch pages (Turns 1..activeTurnIdx-1) so follow-up splits stay on the exact same branch */
+    var ancParts = [];
+    for (var k = 1; k < activeTurnIdx; k++) {
+      var ancCtrl = (Core && typeof Core.findNativePagerForTurn === 'function') ? Core.findNativePagerForTurn(k) : null;
+      if (ancCtrl && ancCtrl.totalPages > 1) {
+        ancParts.push(k + ':' + ancCtrl.curPage);
+      }
+    }
+    ancestorPathPrefix = ancParts.join(',');
+
+    /* Sequential Pages starts cleanly at 1, 2, 3... (or 1, 2) */
+    windowStartPage = 1;
 
     if (Core && typeof Core.claimRightPane === 'function') {
       Core.claimRightPane('pageSplit');
@@ -681,11 +806,14 @@
     renderTopbarAndArrows();
     broadcastLinkedLockState();
 
-    /* Step Host Column 1 to windowStartPage cleanly so [Col1 | Col2 | Col3] are consecutive */
+    /* Step Host Column 1 to Page 1 cleanly so columns display sequentially: 1 | 2 | 3 */
     if (linkedMode && currentPg !== windowStartPage && Core && typeof Core.stepNativeTurnToPage === 'function') {
       Core.stepNativeTurnToPage(activeTurnIdx, windowStartPage, function () {
         if (linkedMode && Core.setNativePagersLocked) Core.setNativePagersLocked(true);
+        if (activeTurnIdx > 1 && Core.scrollToTurn) Core.scrollToTurn(activeTurnIdx);
       });
+    } else if (activeTurnIdx > 1 && Core && typeof Core.scrollToTurn === 'function') {
+      Core.scrollToTurn(activeTurnIdx);
     }
 
     /* Watch left sidebar open/close so columns resize automatically without ever hiding the sidebar! */

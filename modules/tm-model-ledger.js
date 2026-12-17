@@ -337,8 +337,9 @@
       }
 
       var showPageTools = pInfo.isPaged && Core && Core.isEnabled('pageCompare');
+      var showFollowupSplit = showPageTools && turnIdx > 1 && !Core.isSplitChild && window.innerWidth >= 640;
       var showExpDel = showPageTools && Core.isExperimentalDeleteEnabled();
-      var sig = '🤖 ' + text + '|' + (showPageTools ? '1' : '0') + '|' + (showExpDel ? 'D' : 'N');
+      var sig = '🤖 ' + text + '|' + (showFollowupSplit ? 'S' : '0') + '|' + (showExpDel ? 'D' : 'N');
 
       var pill = row.querySelector('.tm-pml-v7-pill');
       var hasPicker = !!row.querySelector('.tm-pml-v7-picker');
@@ -367,6 +368,19 @@
           render();
         };
         row.appendChild(setBtn);
+
+        if (showFollowupSplit) {
+          var splitBtn = document.createElement('button');
+          splitBtn.type = 'button';
+          splitBtn.className = 'tm-pml-v7-btn compare';
+          splitBtn.title = 'Open Live Split Columns for Follow-Up Turn #' + turnIdx + ' (' + pInfo.total + ' pages)';
+          splitBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="vertical-align:-1px;"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>';
+          splitBtn.onclick = function (e) {
+            e.stopPropagation();
+            Core.openPageCompare(turnIdx, blockEl);
+          };
+          row.appendChild(splitBtn);
+        }
 
         if (showPageTools && showExpDel) {
           var delBtn = document.createElement('button');

@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.2.1';
+  var VERSION = '2.2.2';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1131,28 +1131,32 @@
     delete composerButtons[id];
   }
 
-    /* Lazy-load trigger for Live Split Columns on the bottom composer bar (next to ◫ Side Dock; hidden on folded <640px) */
+  /* Lazy-load trigger for Live Split Columns on the bottom composer bar (next to ◫ Side Dock).
+     Automatically HIDDEN on narrow folded screens (<640px) OR when Turn #1 only has 1 page (1/1). */
   function syncLazySplitButton() {
     var btnId = 'tm-hub-split-composer-btn';
-    if (IS_SPLIT_CHILD || !isEnabled('pageCompare') || window.innerWidth < 640) {
+    var turn1Pager = (!IS_SPLIT_CHILD && isEnabled('pageCompare') && window.innerWidth >= 640)
+      ? findNativePagerForTurn(1)
+      : null;
+    if (!turn1Pager || turn1Pager.totalPages <= 1) {
       removeComposerButton(btnId);
       return;
     }
     if (document.getElementById(btnId)) return;
     registerComposerButton(btnId, {
       html: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>',
-      title: 'Live Split Columns (2 or 3 real TypingMind pages side-by-side)',
+      title: 'Live Split Columns for Main Prompt (Turn #1 • ' + turn1Pager.totalPages + ' pages)',
       variant: 'icon-only',
       order: 75,
       onClick: function () {
         if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
-          window.TMPageCompare.open(null);
+          window.TMPageCompare.open(1);
           return;
         }
         showToast('⏳ Loading Live Split Columns...', 1800);
         loadBundle('pageCompare').then(function () {
           if (window.TMPageCompare && typeof window.TMPageCompare.open === 'function') {
-            window.TMPageCompare.open(null);
+            window.TMPageCompare.open(1);
           }
         }).catch(function (err) {
           showToast('Could not load Split Columns: ' + err.message, 3500);
@@ -1683,6 +1687,36 @@
     tick();
   }
 
+  function scrollToTurn(turnIdx) {
+    if (!turnIdx || turnIdx <= 1) {
+      var sc = document.querySelector('[data-element-id="chat-space-wrapper"]') || document.scrollingElement;
+      if (sc) sc.scrollTop = 0;
+      window.scrollTo(0, 0);
+      return;
+    }
+    var users = getUserBlocks();
+    var ais = getAssistantBlocks();
+    var target = users[turnIdx - 1] || ais[turnIdx - 1];
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }
+  }
+
+  function stepPathSequential(steps, idx, onAllDone) {
+    if (!Array.isArray(steps) || idx >= steps.length) {
+      if (onAllDone) onAllDone(null);
+      return;
+    }
+    var cur = steps[idx];
+    stepNativeTurnToPage(cur.turnIdx, cur.page, function (ctrl) {
+      if (idx + 1 < steps.length) {
+        setTimeout(function () { stepPathSequential(steps, idx + 1, onAllDone); }, 180);
+      } else {
+        if (onAllDone) onAllDone(ctrl);
+      }
+    });
+  }
+
   /* Child Split-Pane Boot: hide duplicate left sidebar & obey parent window page commands */
   function initSplitChildPaneBehavior() {
     if (!IS_SPLIT_CHILD) return;
@@ -1719,18 +1753,33 @@
 
     var mTurn = (window.location.search || '').match(/[?&]tm_split_turn=(\d+)/);
     var mPage = (window.location.search || '').match(/[?&]tm_split_page=(\d+)/);
+    var mPath = (window.location.search || '').match(/[?&]tm_split_path=([^&]+)/);
     var mLinked = (window.location.search || '').match(/[?&]tm_split_linked=([01])/);
     var initTurn = mTurn ? parseInt(mTurn[1], 10) : 1;
     var initPage = mPage ? parseInt(mPage[1], 10) : 0;
     var initLinked = !mLinked || mLinked[1] === '1';
 
+    var initSteps = [];
+    if (mPath && mPath[1]) {
+      decodeURIComponent(mPath[1]).split(',').forEach(function (pair) {
+        var parts = pair.split(':');
+        var ti = parseInt(parts[0], 10);
+        var pg = parseInt(parts[1], 10);
+        if (ti > 0 && pg > 0) initSteps.push({ turnIdx: ti, page: pg });
+      });
+    }
+    if (initPage > 0 && !initSteps.some(function (s) { return s.turnIdx === initTurn; })) {
+      initSteps.push({ turnIdx: initTurn, page: initPage });
+    }
+
     setTimeout(tryCollapseChildSidebar, 400);
     setTimeout(tryCollapseChildSidebar, 1200);
 
-    if (initPage > 0) {
+    if (initSteps.length > 0) {
       setTimeout(function () {
-        stepNativeTurnToPage(initTurn, initPage, function (ctrl) {
+        stepPathSequential(initSteps, 0, function (ctrl) {
           if (initLinked) setNativePagersLocked(true);
+          if (initTurn > 1) scrollToTurn(initTurn);
           try {
             window.parent.postMessage({
               type: 'TM_SPLIT_PAGE_ACK',
@@ -1753,6 +1802,8 @@
         setNativePagersLocked(!!e.data.linked);
       } else if (e.data.type === 'TM_SPLIT_SWIPE_FX') {
         triggerSplitSwipeFx(e.data.dir || 1);
+      } else if (e.data.type === 'TM_SPLIT_SCROLL_TO_TURN') {
+        scrollToTurn(e.data.turnIdx || 1);
       } else if (e.data.type === 'TM_SPLIT_GOTO_PAGE') {
         if (e.data.dir) triggerSplitSwipeFx(e.data.dir);
         stepNativeTurnToPage(e.data.turnIdx || 1, e.data.targetPage, function (ctrl) {
@@ -1780,6 +1831,7 @@
     setNativePagersLocked: setNativePagersLocked,
     triggerSplitSwipeFx: triggerSplitSwipeFx,
     ensureSplitFxStyle: ensureSplitFxStyle,
+    scrollToTurn: scrollToTurn,
     isMobile: isMobileDevice,
     deviceKey: DEVICE_KEY,
     isEnabled: isEnabled,
