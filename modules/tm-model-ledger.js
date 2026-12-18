@@ -13,6 +13,7 @@
 
   var STYLE_ID = 'tm-pml-v7-style';
   var LEDGER_KEY = 'tm_pml_v7_ledger';
+  var UUID_LEDGER_KEY = 'tm_pml_v7_by_uuid';
   var MODELS_KEY = 'tm_pml_v7_models';
   var MANUAL_KEY = 'tm_pml_v7_manual';
 
@@ -29,8 +30,10 @@
   }
 
   var ledger = loadJson(LEDGER_KEY, {});
+  var uuidLedger = loadJson(UUID_LEDGER_KEY, {});
   var modelsList = loadJson(MODELS_KEY, []);
   var manualMap = loadJson(MANUAL_KEY, {});
+  var modelTitleById = {};
   var activePickerId = '';
   var moduleEnabled = Core ? Core.isEnabled('modelLedger') : true;
 
@@ -42,8 +45,17 @@
   var lastLatestBlockLen = 0;
   var lastBlockCountForChat = {};
 
-  /* Ground-truth IndexedDB chat model cache (reads TypingMind's own saved msg.model per message/branch!) */
-  var idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, assistantEntries: [], byTurnIndex: {} };
+  /* Ground-truth IndexedDB chat model cache (reads TypingMind's own saved msg.model per exact message UUID!) */
+  var idbModelCache = {
+    chatKey: '',
+    fetchedAt: 0,
+    inFlight: false,
+    byUuid: {},
+    assistantEntries: [],
+    byTurnIndex: {},
+    lockedAgentModel: '',
+    lockedAgentName: ''
+  };
 
   function extractBareChatId() {
     var h = String(window.location.hash || '');
@@ -56,13 +68,32 @@
     return '';
   }
 
+  function extractDomMessageUuid(blockEl) {
+    if (!blockEl) return '';
+    var cur = blockEl;
+    for (var depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+      var cls = typeof cur.className === 'string' ? cur.className : '';
+      if (cls && cls.indexOf('message-id-') !== -1) {
+        var m = cls.match(/\bmessage-id-([A-Za-z0-9_-]+)/);
+        if (m && m[1]) return m[1];
+      }
+      var attrId = cur.getAttribute && (cur.getAttribute('data-message-id') || cur.getAttribute('data-uuid'));
+      if (attrId && attrId.length >= 6) return attrId;
+      cur = cur.parentElement;
+    }
+    return '';
+  }
+
   function extractPlainMsgText(content) {
     if (!content) return '';
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) {
       return content.map(function (part) {
         if (typeof part === 'string') return part;
-        if (part && typeof part.text === 'string') return part.text;
+        if (!part || typeof part !== 'object') return '';
+        /* Skip reasoning/thinking blocks so rendered story text matches cleanly */
+        if (part.type === 'thinking' || part.type === 'reasoning' || part.type === 'redacted_thinking') return '';
+        if (typeof part.text === 'string') return part.text;
         return '';
       }).filter(Boolean).join('\n');
     }
@@ -70,10 +101,64 @@
   }
 
   function normSnippet(str) {
-    return String(str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return String(str || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#*_>`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
   }
 
-  function extractModelLabelFromMsg(msg, fallbackChatModel) {
+  function formatModelDisplayName(rawModel) {
+    var s = String(rawModel || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    var low = s.toLowerCase();
+    if (modelTitleById[low]) return modelTitleById[low];
+
+    /* Already a human-readable label (contains spaces or Provider: Name) */
+    if (/^[A-Za-z0-9._-]+:\s+\S/.test(s) || (s.indexOf(' ') !== -1 && s.indexOf('/') === -1)) {
+      return s;
+    }
+
+    var provider = '';
+    var slug = s;
+    var slashIdx = s.indexOf('/');
+    if (slashIdx > 0) {
+      provider = s.slice(0, slashIdx).trim();
+      slug = s.slice(slashIdx + 1).trim();
+    }
+    /* Strip trailing dated snapshot suffix like -20250929 or -2025-09-29 */
+    slug = slug.replace(/-(?:20\d{2}-?\d{2}-?\d{2}|latest)$/i, '');
+    /* Convert hyphenated version pairs like claude-sonnet-4-5 -> claude-sonnet-4.5 */
+    slug = slug.replace(/-(\d+)-(\d+)(?=-|$)/g, ' $1.$2');
+
+    var words = slug.split(/[-_\s]+/).filter(Boolean).map(function (w) {
+      if (/^(?:gpt|o1|o3|o4|glm|ai|vl|r1|v\d+(?:\.\d+)?)$/i.test(w)) return w.toUpperCase();
+      if (/^\d+(?:\.\d+)?$/.test(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    });
+    var prettySlug = words.join(' ');
+    if (provider) {
+      var provMap = {
+        anthropic: 'Anthropic',
+        google: 'Google',
+        openai: 'OpenAI',
+        deepseek: 'DeepSeek',
+        xai: 'xAI',
+        'x-ai': 'xAI',
+        meta: 'Meta',
+        'meta-llama': 'Meta',
+        mistralai: 'Mistral',
+        qwen: 'Qwen',
+        moonshotai: 'Moonshot'
+      };
+      var prettyProv = provMap[provider.toLowerCase()] || (provider.charAt(0).toUpperCase() + provider.slice(1));
+      return prettyProv + ': ' + prettySlug;
+    }
+    return prettySlug || s;
+  }
+
+  function extractModelLabelFromMsg(msg) {
     if (!msg || typeof msg !== 'object') return '';
     var candidate = '';
     if (msg.modelInfo && typeof msg.modelInfo === 'object') {
@@ -85,13 +170,58 @@
     if (!candidate && typeof msg.modelID === 'string') {
       candidate = msg.modelID;
     }
-    if (!candidate && fallbackChatModel) {
-      candidate = fallbackChatModel;
-    }
-    return String(candidate || '').trim();
+    candidate = String(candidate || '').trim();
+    if (!candidate || /^(?:default|auto|none|unknown)$/i.test(candidate)) return '';
+    return formatModelDisplayName(candidate);
   }
 
-  function collectAssistantModelsFromMessages(messagesArr, outList, topTurnMap, isTopLevel) {
+  /* Detect an explicitly model-locked Agent (like "Perplexed V.3.6 -> Model: Claude Sonnet 4.5 🔒").
+     Unlocked Agents (like "NeuModel - AuthorialMix") have NO assigned model field and return ''. */
+  function extractLockedAgentModel(agentObj) {
+    if (!agentObj || typeof agentObj !== 'object') return '';
+    if (agentObj.lockModel === false || agentObj.isModelLocked === false || agentObj.modelLocked === false || agentObj.assignModel === false) {
+      return '';
+    }
+    var raw = '';
+    if (agentObj.modelInfo && typeof agentObj.modelInfo === 'object') {
+      raw = agentObj.modelInfo.title || agentObj.modelInfo.name || agentObj.modelInfo.id || '';
+    }
+    if (!raw && typeof agentObj.lockedModel === 'string') raw = agentObj.lockedModel;
+    if (!raw && typeof agentObj.assignedModel === 'string') raw = agentObj.assignedModel;
+    if (!raw && typeof agentObj.model === 'string') raw = agentObj.model;
+    if (!raw && typeof agentObj.modelID === 'string') raw = agentObj.modelID;
+    if (!raw && typeof agentObj.modelId === 'string') raw = agentObj.modelId;
+    raw = String(raw || '').trim();
+    if (!raw || /^(?:default|auto|none|unknown|inherit|current)$/i.test(raw)) return '';
+    var pretty = formatModelDisplayName(raw);
+    return looksLikeModel(pretty) ? pretty : '';
+  }
+
+  function resolveAgentForChat(chatObj, agentsById) {
+    if (!chatObj || typeof chatObj !== 'object') return null;
+    var embedded = (chatObj.character && typeof chatObj.character === 'object') ? chatObj.character : null;
+    var cid = chatObj.characterID || chatObj.characterId || chatObj.agentID || chatObj.agentId || (embedded && embedded.id) || '';
+    if (cid && agentsById && agentsById[cid]) {
+      /* Merge embedded character with live agent record (live record has up-to-date lock info, embedded preserves historical snapshot) */
+      return Object.assign({}, embedded || {}, agentsById[cid]);
+    }
+    return embedded;
+  }
+
+  function registerCatalogModels(raw) {
+    if (!raw) return;
+    var list = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.values(raw) : []);
+    list.forEach(function (m) {
+      if (!m || typeof m !== 'object') return;
+      var id = String(m.id || m.modelID || m.key || '').trim();
+      var title = String(m.title || m.name || '').trim();
+      if (id && title) {
+        modelTitleById[id.toLowerCase()] = title;
+      }
+    });
+  }
+
+  function collectAssistantModelsFromMessages(messagesArr, byUuidMap, outList, topTurnMap, isTopLevel) {
     if (!Array.isArray(messagesArr)) return;
     var topTurnCounter = 0;
     messagesArr.forEach(function (msg) {
@@ -99,9 +229,13 @@
       if (msg.role === 'assistant') {
         var plain = extractPlainMsgText(msg.content);
         var cleanNorm = normSnippet(plain);
-        var mdl = extractModelLabelFromMsg(msg, '');
-        if (mdl && cleanNorm.length >= 4) {
-          outList.push({ normHead: cleanNorm.slice(0, 90), normTail: cleanNorm.slice(-70), model: mdl });
+        var mdl = extractModelLabelFromMsg(msg);
+        if (mdl) {
+          if (msg.uuid) byUuidMap[String(msg.uuid)] = mdl;
+          if (msg.id) byUuidMap[String(msg.id)] = mdl;
+          if (cleanNorm.length >= 4) {
+            outList.push({ normHead: cleanNorm.slice(0, 90), normTail: cleanNorm.slice(-70), model: mdl });
+          }
         }
         if (isTopLevel && cleanNorm.length >= 4) {
           topTurnCounter++;
@@ -111,7 +245,7 @@
       if (Array.isArray(msg.threads)) {
         msg.threads.forEach(function (th) {
           if (th && Array.isArray(th.messages)) {
-            collectAssistantModelsFromMessages(th.messages, outList, topTurnMap, false);
+            collectAssistantModelsFromMessages(th.messages, byUuidMap, outList, topTurnMap, false);
           }
         });
       }
@@ -123,7 +257,7 @@
     var bareId = extractBareChatId();
     if (!bareId || !window.indexedDB) return;
     var now = Date.now();
-    if (!force && idbModelCache.chatKey === ck && (idbModelCache.inFlight || (now - idbModelCache.fetchedAt) < 1800)) {
+    if (!force && idbModelCache.chatKey === ck && (idbModelCache.inFlight || (now - idbModelCache.fetchedAt) < 1600)) {
       return;
     }
     idbModelCache.chatKey = ck;
@@ -138,54 +272,98 @@
           var tx = db.transaction('keyval', 'readonly');
           var st = tx.objectStore('keyval');
           var rChat = st.get('CHAT_' + bareId);
-          rChat.onsuccess = function () {
+          var rChars = st.get('TM_useCharacters');
+          var rModels = st.get('TM_useCustomModels');
+          var rKeys = st.getAllKeys();
+          var charObjById = {};
+
+          rKeys.onsuccess = function () {
+            var ks = rKeys.result || [];
+            ks.forEach(function (k) {
+              var s = String(k || '');
+              if (s.indexOf('CHARACTER_') === 0) {
+                var rc = st.get(k);
+                rc.onsuccess = function () {
+                  if (rc.result && rc.result.id) charObjById[rc.result.id] = rc.result;
+                };
+              }
+            });
+          };
+
+          tx.oncomplete = function () {
             idbModelCache.inFlight = false;
             idbModelCache.fetchedAt = Date.now();
+            if (rModels.result) registerCatalogModels(rModels.result);
+            if (rChars.result) {
+              var chArr = Array.isArray(rChars.result) ? rChars.result : Object.values(rChars.result || {});
+              chArr.forEach(function (c) { if (c && c.id) charObjById[c.id] = c; });
+            }
             var chatObj = rChat.result;
             if (!chatObj || typeof chatObj !== 'object') return;
+
+            var byUuid = {};
             var entries = [];
             var byTurn = {};
-            collectAssistantModelsFromMessages(chatObj.messages, entries, byTurn, true);
-            var changed = entries.length !== idbModelCache.assistantEntries.length ||
-              Object.keys(byTurn).length !== Object.keys(idbModelCache.byTurnIndex).length;
-            if (!changed && entries.length) {
-              for (var i = 0; i < entries.length; i++) {
-                if (!idbModelCache.assistantEntries[i] || idbModelCache.assistantEntries[i].model !== entries[i].model) {
-                  changed = true;
-                  break;
-                }
-              }
+            collectAssistantModelsFromMessages(chatObj.messages, byUuid, entries, byTurn, true);
+
+            var resolvedAg = resolveAgentForChat(chatObj, charObjById);
+            var lockedMdl = extractLockedAgentModel(resolvedAg);
+            var lockedName = resolvedAg ? (resolvedAg.title || resolvedAg.name || '') : '';
+
+            var prevUuidCount = Object.keys(idbModelCache.byUuid || {}).length;
+            var newUuidCount = Object.keys(byUuid).length;
+            var changed = newUuidCount !== prevUuidCount ||
+              lockedMdl !== idbModelCache.lockedAgentModel ||
+              entries.length !== idbModelCache.assistantEntries.length;
+            if (!changed) {
+              Object.keys(byUuid).forEach(function (uk) {
+                if (idbModelCache.byUuid[uk] !== byUuid[uk]) changed = true;
+              });
             }
+            idbModelCache.byUuid = byUuid;
             idbModelCache.assistantEntries = entries;
             idbModelCache.byTurnIndex = byTurn;
+            idbModelCache.lockedAgentModel = lockedMdl;
+            idbModelCache.lockedAgentName = lockedName;
+
             if (changed && moduleEnabled) {
               setTimeout(render, 20);
             }
           };
-          rChat.onerror = function () { idbModelCache.inFlight = false; };
+          tx.onerror = function () { idbModelCache.inFlight = false; };
         } catch (err) { idbModelCache.inFlight = false; }
       };
     } catch (err2) { idbModelCache.inFlight = false; }
   }
 
-  function lookupGroundTruthModelFromIDB(blockEl, turnIdx, isPaged) {
+  function lookupGroundTruthModelFromIDB(blockEl, turnIdx, isPaged, domUuid) {
     var ck = getCanonicalKey();
-    if (idbModelCache.chatKey !== ck || !idbModelCache.assistantEntries.length) return '';
-    var blockText = normSnippet(Core ? Core.getCleanText(blockEl) : (blockEl.textContent || ''));
-    if (blockText.length >= 12) {
-      var head = blockText.slice(0, 72);
-      var tail = blockText.slice(-56);
-      for (var i = 0; i < idbModelCache.assistantEntries.length; i++) {
-        var ent = idbModelCache.assistantEntries[i];
-        if (!ent.model) continue;
-        if (ent.normHead && head.length >= 16 && (ent.normHead.indexOf(head.slice(0, 48)) !== -1 || blockText.indexOf(ent.normHead.slice(0, 48)) !== -1)) {
-          return ent.model;
-        }
-        if (ent.normTail && tail.length >= 20 && blockText.indexOf(ent.normTail.slice(-36)) !== -1) {
-          return ent.model;
+    if (idbModelCache.chatKey !== ck) return '';
+
+    /* 1. Exact 1-to-1 UUID match (works for every page, thinking model, unlocked & locked Agents!) */
+    if (domUuid && idbModelCache.byUuid && idbModelCache.byUuid[domUuid]) {
+      return idbModelCache.byUuid[domUuid];
+    }
+
+    /* 2. Markdown-stripped text fallback (only if DOM node lacked message-id-) */
+    if (idbModelCache.assistantEntries.length) {
+      var blockText = normSnippet(Core ? Core.getCleanText(blockEl) : (blockEl.textContent || ''));
+      if (blockText.length >= 12) {
+        var head = blockText.slice(0, 72);
+        var tail = blockText.slice(-56);
+        for (var i = 0; i < idbModelCache.assistantEntries.length; i++) {
+          var ent = idbModelCache.assistantEntries[i];
+          if (!ent.model) continue;
+          if (ent.normHead && head.length >= 16 && (ent.normHead.indexOf(head.slice(0, 44)) !== -1 || blockText.indexOf(ent.normHead.slice(0, 44)) !== -1)) {
+            return ent.model;
+          }
+          if (ent.normTail && tail.length >= 20 && blockText.indexOf(ent.normTail.slice(-34)) !== -1) {
+            return ent.model;
+          }
         }
       }
     }
+
     if (!isPaged && idbModelCache.byTurnIndex[turnIdx]) {
       return idbModelCache.byTurnIndex[turnIdx];
     }
@@ -254,11 +432,12 @@
       var titleNode = item.querySelector('[title]');
       var label = titleNode ? (titleNode.getAttribute('title') || titleNode.textContent || '') : (item.textContent || '');
       label = label.replace(/\s+(?:1M|164K|200K|128K|32K|NEW)$/i, '').trim();
+      var keyAttr = item.getAttribute('data-model-picker-menu-key') || '';
       if (looksLikeModel(label)) {
         addModel(label);
-      } else {
-        var keyAttr = item.getAttribute('data-model-picker-menu-key') || '';
-        if (looksLikeModel(keyAttr)) addModel(keyAttr);
+        if (keyAttr) modelTitleById[keyAttr.toLowerCase()] = label;
+      } else if (looksLikeModel(keyAttr)) {
+        addModel(keyAttr);
       }
     }
   }
@@ -387,7 +566,7 @@
     );
   }
 
-  function setSavedModel(turnIdx, pageNum, modelName, isManual) {
+  function setSavedModel(turnIdx, pageNum, modelName, isManual, domUuid) {
     var clean = (modelName || '').trim();
     if (!clean) return;
     addModel(clean);
@@ -399,6 +578,11 @@
     ledger[ck][tStr][pStr] = clean;
     saveJson(LEDGER_KEY, ledger);
 
+    if (domUuid) {
+      uuidLedger[domUuid] = clean;
+      saveJson(UUID_LEDGER_KEY, uuidLedger);
+    }
+
     if (isManual) {
       if (!manualMap[ck]) manualMap[ck] = {};
       if (!manualMap[ck][tStr]) manualMap[ck][tStr] = {};
@@ -407,7 +591,7 @@
     }
   }
 
-  function clearSavedModel(turnIdx, pageNum) {
+  function clearSavedModel(turnIdx, pageNum, domUuid) {
     var ck = getCanonicalKey();
     var lk = getLegacyKey();
     var tStr = String(turnIdx);
@@ -420,11 +604,15 @@
         delete manualMap[k][tStr][pStr];
       }
     });
+    if (domUuid && uuidLedger[domUuid] !== undefined) {
+      delete uuidLedger[domUuid];
+      saveJson(UUID_LEDGER_KEY, uuidLedger);
+    }
     saveJson(LEDGER_KEY, ledger);
     saveJson(MANUAL_KEY, manualMap);
   }
 
-  function buildPicker(turnIdx, pageNum, currentModel) {
+  function buildPicker(turnIdx, pageNum, currentModel, domUuid) {
     getSelectedModelNow();
     var wrap = document.createElement('span');
     wrap.className = 'tm-pml-v7-picker';
@@ -462,7 +650,7 @@
         inp.style.display = 'inline-block';
         inp.focus();
       } else if (sel.value) {
-        setSavedModel(turnIdx, pageNum, sel.value, true);
+        setSavedModel(turnIdx, pageNum, sel.value, true, domUuid);
         activePickerId = '';
         render();
       }
@@ -471,7 +659,7 @@
     inp.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && inp.value.trim()) {
         e.preventDefault();
-        setSavedModel(turnIdx, pageNum, inp.value.trim(), true);
+        setSavedModel(turnIdx, pageNum, inp.value.trim(), true, domUuid);
         activePickerId = '';
         render();
       } else if (e.key === 'Escape') {
@@ -487,7 +675,7 @@
     ok.onclick = function () {
       var chosen = (sel.value && sel.value !== '__CUSTOM__') ? sel.value : inp.value.trim();
       if (chosen) {
-        setSavedModel(turnIdx, pageNum, chosen, true);
+        setSavedModel(turnIdx, pageNum, chosen, true, domUuid);
         activePickerId = '';
         render();
       }
@@ -501,7 +689,7 @@
       clearBtn.title = 'Clear this saved label back to Unknown';
       clearBtn.textContent = 'Clear';
       clearBtn.onclick = function () {
-        clearSavedModel(turnIdx, pageNum);
+        clearSavedModel(turnIdx, pageNum, domUuid);
         activePickerId = '';
         render();
       };
@@ -541,7 +729,9 @@
     blocks.forEach(function (blockEl, idx) {
       var turnIdx = idx + 1;
       var pInfo = readPageInfo(blockEl);
+      var domUuid = extractDomMessageUuid(blockEl);
       var saved = getSavedModel(turnIdx, pInfo.page);
+      var manual = isManuallySet(turnIdx, pInfo.page);
       var slotId = ck + '#' + turnIdx + ':' + pInfo.page;
       var cleanLen = (Core ? Core.getCleanText(blockEl) : (blockEl.textContent || '')).length;
 
@@ -556,12 +746,25 @@
         lastLatestBlockLen = cleanLen;
       }
 
-      /* 1. Ground-truth from TypingMind's own IndexedDB CHAT_<id> record (never overrides manual Set/Override!) */
-      if (!saved) {
-        var idbModel = lookupGroundTruthModelFromIDB(blockEl, turnIdx, pInfo.isPaged);
+      /* 1. Ground-truth from TypingMind's own IndexedDB CHAT_<id> record (by exact message UUID!):
+            Always self-corrects stale non-manual labels, NEVER touches user's manual Set/Override! */
+      if (!manual) {
+        var idbModel = lookupGroundTruthModelFromIDB(blockEl, turnIdx, pInfo.isPaged, domUuid);
         if (idbModel && looksLikeModel(idbModel)) {
-          setSavedModel(turnIdx, pInfo.page, idbModel, false);
+          if (saved !== idbModel) {
+            setSavedModel(turnIdx, pInfo.page, idbModel, false, domUuid);
+          }
           saved = idbModel;
+        } else if (domUuid && uuidLedger[domUuid] && looksLikeModel(uuidLedger[domUuid])) {
+          /* Persisted UUID label from Backfill (stays pinned even if pages shift or Agent lock is later removed!) */
+          if (saved !== uuidLedger[domUuid]) {
+            setSavedModel(turnIdx, pInfo.page, uuidLedger[domUuid], false, domUuid);
+          }
+          saved = uuidLedger[domUuid];
+        } else if (!saved && idbModelCache.chatKey === ck && idbModelCache.lockedAgentModel) {
+          /* Explicitly locked Agent fallback (ONLY when Agent has a real model lock, never guesses unlocked Agents!) */
+          setSavedModel(turnIdx, pInfo.page, idbModelCache.lockedAgentModel, false, domUuid);
+          saved = idbModelCache.lockedAgentModel;
         }
       }
 
@@ -574,15 +777,14 @@
       var wasJustStreamed = (slotId === streamingSlotId) && ((Date.now() - streamingSlotSeenAt) < 6000);
       var justSentRecent = isLatest && ((Date.now() - lastSendActionAt) < 25000);
 
-      if (!saved && selectedNow && (isActivelyStreamingLatest || wasJustStreamed || justSentRecent)) {
+      if (!saved && !manual && selectedNow && (isActivelyStreamingLatest || wasJustStreamed || justSentRecent)) {
         if (cleanLen > 4) {
-          setSavedModel(turnIdx, pInfo.page, selectedNow, false);
+          setSavedModel(turnIdx, pInfo.page, selectedNow, false, domUuid);
           saved = selectedNow;
         }
       }
 
       var isUnknown = !saved;
-      var manual = !isUnknown && isManuallySet(turnIdx, pInfo.page);
       var actionText = manual ? '✎ Override' : '✎ Set';
       var text = (isUnknown ? 'Unknown' : saved) + (pInfo.isPaged ? ' [' + pInfo.label + ']' : '');
       var wantPicker = activePickerId === slotId;
@@ -617,7 +819,7 @@
       row.innerHTML = '';
 
       if (wantPicker) {
-        row.appendChild(buildPicker(turnIdx, pInfo.page, saved));
+        row.appendChild(buildPicker(turnIdx, pInfo.page, saved, domUuid));
       } else {
         pill = document.createElement('button');
         pill.type = 'button';
@@ -674,6 +876,292 @@
     });
   }
 
+  /* =====================================================================
+     1-CLICK ALL-THREADS MODEL BACKFILL (Strict Zero-Guessing + Preview)
+     ===================================================================== */
+  function openBackfillAllThreadsModal() {
+    var existing = document.getElementById('tm-pml-backfill-modal');
+    if (existing) existing.remove();
+
+    var bg = document.createElement('div');
+    bg.id = 'tm-pml-backfill-modal';
+    markUI(bg);
+    bg.style.cssText = 'position:fixed;inset:0;z-index:10065;background:rgba(0,0,0,0.78);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#f4f4f5;';
+    bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
+
+    var box = document.createElement('div');
+    box.style.cssText = 'width:min(680px,96vw);max-height:84vh;background:#141418;border:1px solid rgba(129,140,248,0.55);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 22px 54px rgba(0,0,0,0.85);';
+
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:12px 16px;background:#101014;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    head.innerHTML = '<div><strong style="font-size:14px;">🔍 Backfill Models Across All Threads</strong><div style="font-size:11px;color:#a1a1aa;">Read-only scan of TypingMind\'s database. Locks in exact per-message models and explicitly locked Agents before you unlock them later.</div></div>';
+
+    var closeB = document.createElement('button');
+    closeB.type = 'button';
+    closeB.className = 'tm-pml-v7-btn';
+    closeB.style.padding = '4px 9px';
+    closeB.textContent = '✕ Close';
+    closeB.onclick = function () { bg.remove(); };
+    head.appendChild(closeB);
+
+    var body = document.createElement('div');
+    body.style.cssText = 'flex:1 1 auto;overflow-y:auto;padding:13px 16px;display:flex;flex-direction:column;gap:10px;font-size:12px;';
+    body.textContent = '⏳ Scanning all TypingMind chats & Agents (read-only)...';
+
+    var foot = document.createElement('div');
+    foot.style.cssText = 'padding:10px 16px;background:#101014;border-top:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+
+    box.appendChild(head);
+    box.appendChild(body);
+    box.appendChild(foot);
+    bg.appendChild(box);
+    document.body.appendChild(bg);
+
+    if (!window.indexedDB) {
+      body.textContent = 'IndexedDB is unavailable in this browser.';
+      return;
+    }
+
+    var req = window.indexedDB.open('keyval-store');
+    req.onerror = function () { body.textContent = 'Could not open TypingMind database (keyval-store).'; };
+    req.onsuccess = function (e) {
+      try {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains('keyval')) { body.textContent = 'keyval store not found.'; return; }
+        var tx = db.transaction('keyval', 'readonly');
+        var st = tx.objectStore('keyval');
+        var kReq = st.getAllKeys();
+        var vReq = st.getAll();
+
+        tx.oncomplete = function () {
+          var keys = kReq.result || [];
+          var vals = vReq.result || [];
+          var agentsById = {};
+          var chats = [];
+
+          for (var i = 0; i < keys.length; i++) {
+            var k = String(keys[i] || '');
+            var v = vals[i];
+            if (!v) continue;
+            if (k === 'TM_useCustomModels') registerCatalogModels(v);
+            else if (k === 'TM_useCharacters' || k === 'TM_useAgents') {
+              var arr = Array.isArray(v) ? v : (typeof v === 'object' ? Object.values(v) : []);
+              arr.forEach(function (c) { if (c && c.id) agentsById[c.id] = c; });
+            } else if (k.indexOf('CHARACTER_') === 0 && typeof v === 'object' && v.id) {
+              agentsById[v.id] = v;
+            } else if (k.indexOf('CHAT_') === 0 && typeof v === 'object' && !v.deletedAt) {
+              chats.push({ key: k, bareId: k.slice(5), chat: v });
+            }
+          }
+
+          var directUpdates = []; /* { chatKey, turnIdx, pageNum, uuid, model } */
+          var lockedUpdatesByAgent = {}; /* agentKey -> { agentName, model, chatIds: {}, items: [] } */
+          var modelBreakdown = {};
+          var unknownCount = 0;
+          var manualPreserved = 0;
+          var staleCorrected = 0;
+
+          chats.forEach(function (entry) {
+            var chatObj = entry.chat;
+            var ck = 'chat=' + entry.bareId;
+            var resolvedAg = resolveAgentForChat(chatObj, agentsById);
+            var lockedModel = extractLockedAgentModel(resolvedAg);
+            var lockedAgName = resolvedAg ? (resolvedAg.title || resolvedAg.name || 'Locked Agent') : '';
+            var lockedAgKey = lockedModel ? ((lockedAgName || 'Agent') + '::' + lockedModel) : '';
+
+            function walkBranch(msgList, topTurnOffset, pageNumStr, isRoot) {
+              if (!Array.isArray(msgList)) return;
+              var localAiTurn = topTurnOffset;
+              msgList.forEach(function (msg) {
+                if (!msg || typeof msg !== 'object') return;
+                if (msg.role === 'assistant') {
+                  var plain = extractPlainMsgText(msg.content);
+                  if (plain && plain.trim().length >= 2) {
+                    localAiTurn++;
+                    var uuid = msg.uuid ? String(msg.uuid) : (msg.id ? String(msg.id) : '');
+                    var tStr = String(localAiTurn);
+                    var pStr = String(pageNumStr || '1');
+                    var isMan = !!(manualMap[ck] && manualMap[ck][tStr] && manualMap[ck][tStr][pStr]);
+                    if (isMan) {
+                      manualPreserved++;
+                      return;
+                    }
+                    var existingSlot = (ledger[ck] && ledger[ck][tStr] && ledger[ck][tStr][pStr]) || '';
+                    var directMdl = extractModelLabelFromMsg(msg);
+                    if (directMdl && looksLikeModel(directMdl)) {
+                      if (existingSlot && existingSlot !== directMdl) staleCorrected++;
+                      directUpdates.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: directMdl });
+                      modelBreakdown[directMdl] = (modelBreakdown[directMdl] || 0) + 1;
+                    } else if (lockedModel) {
+                      if (!lockedUpdatesByAgent[lockedAgKey]) {
+                        lockedUpdatesByAgent[lockedAgKey] = {
+                          key: lockedAgKey,
+                          agentName: lockedAgName,
+                          model: lockedModel,
+                          enabled: true,
+                          chatIds: {},
+                          items: []
+                        };
+                      }
+                      lockedUpdatesByAgent[lockedAgKey].chatIds[entry.bareId] = true;
+                      lockedUpdatesByAgent[lockedAgKey].items.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: lockedModel });
+                    } else {
+                      unknownCount++;
+                    }
+                  }
+                }
+                if (Array.isArray(msg.threads) && msg.threads.length) {
+                  msg.threads.forEach(function (th, thIdx) {
+                    if (th && Array.isArray(th.messages)) {
+                      walkBranch(th.messages, localAiTurn, String(thIdx + 1), false);
+                    }
+                  });
+                }
+              });
+            }
+
+            walkBranch(chatObj.messages, 0, '1', true);
+          });
+
+          var lockedAgentList = Object.values(lockedUpdatesByAgent).sort(function (a, b) {
+            return b.items.length - a.items.length;
+          });
+
+          body.innerHTML = '';
+
+          /* Summary Metrics Card */
+          var statsCard = document.createElement('div');
+          statsCard.style.cssText = 'background:#1a1a22;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:10px 12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;';
+          statsCard.innerHTML =
+            '<div><div style="font-size:10.5px;color:#a1a1aa;">Chats Scanned</div><strong style="font-size:16px;color:#f4f4f5;">' + chats.length + '</strong></div>' +
+            '<div><div style="font-size:10.5px;color:#a1a1aa;">Exact Per-Message Models</div><strong style="font-size:16px;color:#6ee7b7;">' + directUpdates.length + '</strong></div>' +
+            '<div><div style="font-size:10.5px;color:#a1a1aa;">Stale Auto-Labels Fixed</div><strong style="font-size:16px;color:#7dd3fc;">' + staleCorrected + '</strong></div>' +
+            '<div><div style="font-size:10.5px;color:#a1a1aa;">Safely Left Unknown</div><strong style="font-size:16px;color:#d4d4d8;">' + unknownCount + '</strong></div>';
+          body.appendChild(statsCard);
+
+          if (manualPreserved > 0) {
+            var manNote = document.createElement('div');
+            manNote.style.cssText = 'font-size:11px;color:#a7f3d0;';
+            manNote.textContent = '✓ ' + manualPreserved + ' manually Set / Overridden label(s) will remain 100% untouched.';
+            body.appendChild(manNote);
+          }
+
+          /* Direct Per-Message Model Breakdown */
+          var modelKeys = Object.keys(modelBreakdown).sort(function (a, b) { return modelBreakdown[b] - modelBreakdown[a]; });
+          if (modelKeys.length) {
+            var mbWrap = document.createElement('div');
+            mbWrap.style.cssText = 'background:#101015;border:1px solid rgba(52,211,153,0.28);border-radius:8px;padding:9px 11px;';
+            var mbTitle = document.createElement('div');
+            mbTitle.style.cssText = 'font-size:11.5px;font-weight:700;color:#6ee7b7;margin-bottom:6px;';
+            mbTitle.textContent = '✅ Verified Direct Per-Message Models Found in TypingMind:';
+            mbWrap.appendChild(mbTitle);
+            var pills = document.createElement('div');
+            pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+            modelKeys.slice(0, 20).forEach(function (mk) {
+              var sp = document.createElement('span');
+              sp.style.cssText = 'font-size:10.5px;padding:2px 7px;border-radius:5px;background:rgba(52,211,153,0.12);border:1px solid rgba(52,211,153,0.32);color:#d1fae5;';
+              sp.textContent = mk + ' (' + modelBreakdown[mk] + ')';
+              pills.appendChild(sp);
+            });
+            mbWrap.appendChild(pills);
+            body.appendChild(mbWrap);
+          }
+
+          /* Locked Agents Verification List (with individual checkboxes!) */
+          var lkWrap = document.createElement('div');
+          lkWrap.style.cssText = 'background:#101015;border:1px solid rgba(251,191,36,0.3);border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:6px;';
+          var lkTitle = document.createElement('div');
+          lkTitle.style.cssText = 'font-size:11.5px;font-weight:700;color:#fcd34d;';
+          lkTitle.textContent = '🔒 Explicitly Locked Agents (Fallback ONLY for older messages without msg.model):';
+          lkWrap.appendChild(lkTitle);
+
+          if (!lockedAgentList.length) {
+            var noLk = document.createElement('div');
+            noLk.style.cssText = 'font-size:11px;color:#a1a1aa;';
+            noLk.textContent = 'No messages needed a Locked-Agent fallback (either all messages already had exact per-message models, or Agents had no model lock).';
+            lkWrap.appendChild(noLk);
+          } else {
+            lockedAgentList.forEach(function (ag) {
+              var lbl = document.createElement('label');
+              lbl.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:rgba(255,255,255,0.03);cursor:pointer;font-size:11.5px;';
+              var left = document.createElement('span');
+              left.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
+              var cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.checked = true;
+              cb.onchange = function () { ag.enabled = cb.checked; };
+              left.appendChild(cb);
+              left.appendChild(document.createTextNode(ag.agentName + ' → ' + ag.model));
+              var right = document.createElement('span');
+              right.style.cssText = 'font-size:10.5px;color:#a1a1aa;white-space:nowrap;';
+              right.textContent = Object.keys(ag.chatIds).length + ' chats · ' + ag.items.length + ' msgs';
+              lbl.appendChild(left);
+              lbl.appendChild(right);
+              lkWrap.appendChild(lbl);
+            });
+          }
+          body.appendChild(lkWrap);
+
+          /* Footer Action Buttons */
+          foot.innerHTML = '';
+          var footNote = document.createElement('span');
+          footNote.style.cssText = 'font-size:11px;color:#a1a1aa;';
+          footNote.textContent = 'Saves by exact message UUID (stays accurate even after unlocking Agents or deleting pages).';
+          var btnWrap = document.createElement('div');
+          btnWrap.style.cssText = 'display:flex;gap:8px;';
+
+          var cancelB = document.createElement('button');
+          cancelB.type = 'button';
+          cancelB.className = 'tm-pml-v7-btn';
+          cancelB.style.padding = '6px 11px';
+          cancelB.textContent = 'Cancel';
+          cancelB.onclick = function () { bg.remove(); };
+
+          var saveB = document.createElement('button');
+          saveB.type = 'button';
+          saveB.className = 'tm-pml-v7-btn compare';
+          saveB.style.cssText = 'padding:6px 13px;background:rgba(16,185,129,0.22);border-color:rgba(52,211,153,0.6);color:#a7f3d0;font-size:11.5px;';
+          saveB.textContent = '✅ Save Backfilled Models';
+          saveB.onclick = function () {
+            var totalSaved = 0;
+            function applyRec(it) {
+              addModel(it.model);
+              if (it.uuid) uuidLedger[it.uuid] = it.model;
+              if (!ledger[it.chatKey]) ledger[it.chatKey] = {};
+              var ts = String(it.turnIdx);
+              if (!ledger[it.chatKey][ts]) ledger[it.chatKey][ts] = {};
+              if (!(manualMap[it.chatKey] && manualMap[it.chatKey][ts] && manualMap[it.chatKey][ts][it.pageNum])) {
+                ledger[it.chatKey][ts][it.pageNum] = it.model;
+              }
+              totalSaved++;
+            }
+            directUpdates.forEach(applyRec);
+            lockedAgentList.forEach(function (ag) {
+              if (ag.enabled) ag.items.forEach(applyRec);
+            });
+            saveJson(UUID_LEDGER_KEY, uuidLedger);
+            saveJson(LEDGER_KEY, ledger);
+            saveJson(MODELS_KEY, modelsList);
+            bg.remove();
+            idbModelCache.fetchedAt = 0;
+            refreshIdbModelsForCurrentChat(true);
+            setTimeout(render, 60);
+            if (Core && typeof Core.showToast === 'function') {
+              Core.showToast('✅ Backfilled ' + totalSaved + ' message model labels across ' + chats.length + ' chats!', 3600);
+            }
+          };
+
+          btnWrap.appendChild(cancelB);
+          btnWrap.appendChild(saveB);
+          foot.appendChild(footNote);
+          foot.appendChild(btnWrap);
+        };
+      } catch (err) {
+        body.textContent = 'Error scanning chats: ' + err.message;
+      }
+    };
+  }
+
   function teardown() {
     document.querySelectorAll('.tm-pml-v7-row').forEach(function (r) { r.remove(); });
   }
@@ -684,7 +1172,8 @@
     getLedger: function () { return loadJson(LEDGER_KEY, {}); },
     getModelForTurn: function (turnNumber, pageNum) {
       return getSavedModel(turnNumber, pageNum || '1');
-    }
+    },
+    openBackfillModal: openBackfillAllThreadsModal
   };
 
   function setModuleEnabled(on) {
@@ -699,7 +1188,7 @@
           streamingSlotSeenAt = 0;
           lastLatestBlockKey = '';
           lastLatestBlockLen = 0;
-          idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, assistantEntries: [], byTurnIndex: {} };
+          idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, byUuid: {}, assistantEntries: [], byTurnIndex: {}, lockedAgentModel: '', lockedAgentName: '' };
           refreshIdbModelsForCurrentChat(true);
           setTimeout(render, 150);
         });

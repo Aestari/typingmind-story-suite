@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.4.5';
+  var VERSION = '2.4.6';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1439,6 +1439,31 @@
         window.TMStyleEngine.openDrawer();
       };
       body.appendChild(openLinterBtn);
+    }
+
+    /* 1-Click All-Threads Model Backfill (scans TypingMind IDB with dry-run preview before unlocking old Agents) */
+    if (isEnabled('modelLedger')) {
+      var backfillBtn = document.createElement('button');
+      backfillBtn.type = 'button';
+      backfillBtn.className = 'tm-hub-preset-btn';
+      backfillBtn.style.cssText = 'width:100%;text-align:center;padding:6px;border-color:rgba(129,140,248,0.45);color:#c7d2fe;';
+      backfillBtn.textContent = '🔍 Backfill Models (All Threads)';
+      backfillBtn.title = 'Scan all saved chats for exact per-message models & locked Agents (shows preview before saving)';
+      backfillBtn.onclick = function () {
+        panel.classList.remove('open');
+        var hb = document.getElementById('tm-hub-toggle-btn');
+        if (hb) hb.classList.remove('active');
+        if (window.TMPageModelLedger && typeof window.TMPageModelLedger.openBackfillModal === 'function') {
+          window.TMPageModelLedger.openBackfillModal();
+        } else {
+          loadBundle('modelLedger').then(function () {
+            if (window.TMPageModelLedger && typeof window.TMPageModelLedger.openBackfillModal === 'function') {
+              window.TMPageModelLedger.openBackfillModal();
+            }
+          }).catch(function () {});
+        }
+      };
+      body.appendChild(backfillBtn);
     }
 
     /* Individual Module Switches */
