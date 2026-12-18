@@ -16,9 +16,12 @@
   var UUID_LEDGER_KEY = 'tm_pml_v7_by_uuid';
   var OR_UUID_KEY = 'tm_pml_v7_or_uuids';
   var OR_SLOT_KEY = 'tm_pml_v7_or_slots';
-  var ICONS_CACHE_KEY = 'tm_pml_v7_icons';
+  var ICONS_CACHE_KEY = 'tm_pml_v8_icons';
   var MODELS_KEY = 'tm_pml_v7_models';
   var MANUAL_KEY = 'tm_pml_v7_manual';
+
+  /* Cleanly remove old polluted v7 icon cache so zero orphaned bloat remains in localStorage */
+  try { localStorage.removeItem('tm_pml_v7_icons'); } catch (e) {}
 
   function loadJson(key, fallback) {
     try {
@@ -1034,22 +1037,6 @@
           var liveIsOr = /^[A-Za-z0-9._-]+:\s+/.test(selectedNow) || selectedNow.indexOf('/') !== -1;
           setSavedModel(turnIdx, pInfo.page, selectedNow, false, domUuid, liveIsOr);
           saved = selectedNow;
-        }
-      }
-
-      /* Harvest real TypingMind model avatar from non-Agent reply blocks (never steals custom Agent character portraits!) */
-      if (saved && idbModelCache.chatKey === ck && !idbModelCache.hasAgent) {
-        var rbScope = blockEl.closest('[data-element-id="response-block"]') || blockEl;
-        var avWrap = rbScope.querySelector(':scope > div.absolute, :scope > div:first-child');
-        if (avWrap && !avWrap.closest('[data-tm-ui="1"]')) {
-          var avIco = extractIconDataFromElement(avWrap);
-          if (avIco) {
-            var avOr = isOpenRouterSlot(turnIdx, pInfo.page, domUuid, saved);
-            var avTargetKey = avOr ? 'openrouter' : detectModelProviderKey(saved, '');
-            if (avTargetKey && avTargetKey !== 'unknown' && avTargetKey !== 'generic') {
-              saveHarvestedIcon(avTargetKey, avIco);
-            }
-          }
         }
       }
 
