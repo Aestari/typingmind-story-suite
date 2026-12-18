@@ -14,6 +14,9 @@
   var STYLE_ID = 'tm-pml-v7-style';
   var LEDGER_KEY = 'tm_pml_v7_ledger';
   var UUID_LEDGER_KEY = 'tm_pml_v7_by_uuid';
+  var OR_UUID_KEY = 'tm_pml_v7_or_uuids';
+  var OR_SLOT_KEY = 'tm_pml_v7_or_slots';
+  var ICONS_CACHE_KEY = 'tm_pml_v7_icons';
   var MODELS_KEY = 'tm_pml_v7_models';
   var MANUAL_KEY = 'tm_pml_v7_manual';
 
@@ -31,6 +34,9 @@
 
   var ledger = loadJson(LEDGER_KEY, {});
   var uuidLedger = loadJson(UUID_LEDGER_KEY, {});
+  var orUuidMap = loadJson(OR_UUID_KEY, {});
+  var orSlotMap = loadJson(OR_SLOT_KEY, {});
+  var harvestedIcons = loadJson(ICONS_CACHE_KEY, {});
   var modelsList = loadJson(MODELS_KEY, []);
   var manualMap = loadJson(MANUAL_KEY, {});
   var modelTitleById = {};
@@ -51,11 +57,197 @@
     fetchedAt: 0,
     inFlight: false,
     byUuid: {},
+    orByUuid: {},
     assistantEntries: [],
     byTurnIndex: {},
+    orByTurnIndex: {},
+    hasAgent: false,
     lockedAgentModel: '',
     lockedAgentName: ''
   };
+
+  /* --- Provider Detection, Native Icon Harvester & Clean Crisp Fallbacks --- */
+  function detectModelProviderKey(label, rawModelId) {
+    var hay = (String(label || '') + ' ' + String(rawModelId || '')).toLowerCase();
+    if (!hay.trim() || /\bunknown\b/.test(hay)) return 'unknown';
+    if (/\b(?:anthropic|claude|sonnet|opus|haiku)\b/.test(hay)) return 'anthropic';
+    if (/\b(?:google|gemini|gemma|learnlm|hydrogen|neon|carbon)\b/.test(hay)) return 'google';
+    if (/\b(?:openai|gpt|chatgpt|o1|o3|o4)\b/.test(hay)) return 'openai';
+    if (/\b(?:xai|x-ai|spacexai|grok)\b/.test(hay)) return 'xai';
+    if (/\bdeepseek\b/.test(hay)) return 'deepseek';
+    if (/\b(?:moonshot|kimi)\b/.test(hay)) return 'moonshot';
+    if (/\b(?:z\.ai|zai|zhipu|glm)\b/.test(hay)) return 'zai';
+    if (/\b(?:meta|meta-llama|llama)\b/.test(hay)) return 'meta';
+    if (/\b(?:mistral|mixtral|codestral|pixtral|ministral)\b/.test(hay)) return 'mistral';
+    if (/\bgroq\b/.test(hay)) return 'groq';
+    if (/\b(?:qwen|qwq|alibaba)\b/.test(hay)) return 'qwen';
+    if (/\b(?:bedrock|amazon|nova)\b/.test(hay)) return 'bedrock';
+    if (/\bopenrouter\b/.test(hay)) return 'openrouter';
+    return 'generic';
+  }
+
+  function detectIsOpenRouter(msgObj, rawModelId, label) {
+    var prov = msgObj && typeof msgObj.provider === 'string' ? msgObj.provider.toLowerCase() : '';
+    if (prov.indexOf('openrouter') !== -1) return true;
+    var raw = String(rawModelId || (msgObj && msgObj.model) || '').trim();
+    if (raw && raw.indexOf('/') !== -1) return true;
+    var lbl = String(label || '').trim();
+    if (/^openrouter\s*[:\-–]/i.test(lbl)) return true;
+    return false;
+  }
+
+  function cleanPillDisplayText(modelLabel, providerKey) {
+    var s = String(modelLabel || '').replace(/\s+/g, ' ').trim();
+    if (!s) return 'Unknown';
+    /* Always strip verbose "OpenRouter:" prefix since we render the compact OR icon instead */
+    s = s.replace(/^openrouter\s*[:\-–]\s*/i, '').trim();
+    /* When we already render the model maker's logo icon, drop redundant "Anthropic: " / "Google: " prefix if model name stands cleanly on its own */
+    if (providerKey && providerKey !== 'unknown' && providerKey !== 'generic') {
+      var stripped = s.replace(/^(?:anthropic|google|openai|open\s*ai|deepseek|xai|x\.ai|spacexai|meta|mistral|moonshot|z\.ai|groq|amazon\s*bedrock|qwen)\s*[:\-–]\s*/i, '').trim();
+      if (stripped.length >= 4) s = stripped;
+    }
+    return s;
+  }
+
+  function saveHarvestedIcon(providerKey, iconData) {
+    if (!providerKey || providerKey === 'unknown' || providerKey === 'generic' || !iconData) return;
+    var prev = harvestedIcons[providerKey];
+    if (iconData.img) {
+      /* Prefer clean real <img> URLs over raw SVGs */
+      if (prev && prev.img === iconData.img) return;
+      harvestedIcons[providerKey] = { img: iconData.img };
+      saveJson(ICONS_CACHE_KEY, harvestedIcons);
+    } else if (iconData.svg && (!prev || (!prev.img && prev.svg !== iconData.svg))) {
+      harvestedIcons[providerKey] = { svg: iconData.svg };
+      saveJson(ICONS_CACHE_KEY, harvestedIcons);
+    }
+  }
+
+  function extractIconDataFromElement(containerEl) {
+    if (!containerEl) return null;
+    var img = containerEl.querySelector('img');
+    if (img && img.src && img.src.length > 6 && img.src.length < 32000) {
+      return { img: img.src };
+    }
+    var svg = containerEl.querySelector('svg');
+    if (svg) {
+      var html = svg.outerHTML || '';
+      /* Only harvest genuine brand SVGs (skip tiny UI chevrons/gear/check icons) */
+      if (html.length >= 80 && html.length <= 16000 && !/lucide-chevron|lucide-settings|lucide-check/i.test(html)) {
+        return { svg: html };
+      }
+    }
+    return null;
+  }
+
+  function harvestIconsFromTypingMindDOM() {
+    /* 1. Harvest from Models tab / Settings provider list (grabs ALL 12 official TypingMind provider logos in one pass!) */
+    var providerRowRx = /^(openai|anthropic|google|openrouter|amazon bedrock|spacexai|deepseek|moonshot|z\.ai|meta|mistral|groq)\b/i;
+    var rowMap = {
+      openai: 'openai',
+      anthropic: 'anthropic',
+      google: 'google',
+      openrouter: 'openrouter',
+      'amazon bedrock': 'bedrock',
+      spacexai: 'xai',
+      deepseek: 'deepseek',
+      moonshot: 'moonshot',
+      'z.ai': 'zai',
+      meta: 'meta',
+      mistral: 'mistral',
+      groq: 'groq'
+    };
+    var buttonsAndDivs = document.querySelectorAll('button, [role="button"], li, div');
+    for (var i = 0; i < buttonsAndDivs.length; i++) {
+      var node = buttonsAndDivs[i];
+      if (node.closest('[data-tm-ui="1"]') || node.children.length > 8) continue;
+      var txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 4 || txt.length > 65 || txt.indexOf('enabled') === -1) continue;
+      var pm = txt.match(providerRowRx);
+      if (pm && pm[1]) {
+        var pKey = rowMap[pm[1].toLowerCase()];
+        if (pKey) {
+          var ico = extractIconDataFromElement(node);
+          if (ico) saveHarvestedIcon(pKey, ico);
+        }
+      }
+    }
+
+    /* 2. Harvest from bottom model selector button */
+    var inputPane = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
+    if (inputPane) {
+      var endBtns = inputPane.querySelectorAll('button');
+      for (var j = 0; j < endBtns.length; j++) {
+        var eb = endBtns[j];
+        if (eb.closest('[data-tm-ui="1"]')) continue;
+        var eTxt = (eb.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!looksLikeModel(eTxt)) continue;
+        var eIco = extractIconDataFromElement(eb);
+        if (!eIco) continue;
+        /* If bottom button shows "Provider: Model" (OpenRouter format), its icon is OpenRouter's icon! */
+        if (/^[A-Za-z0-9._-]+:\s+/.test(eTxt)) {
+          saveHarvestedIcon('openrouter', eIco);
+        } else {
+          var directKey = detectModelProviderKey(eTxt, '');
+          if (directKey !== 'unknown' && directKey !== 'generic') {
+            saveHarvestedIcon(directKey, eIco);
+          }
+        }
+      }
+    }
+  }
+
+  /* Crisp built-in fallback SVGs (used ONLY until TypingMind's native icon for that provider is harvested!) */
+  var FALLBACK_PROVIDER_SVGS = {
+    anthropic: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#d99b72"/><path d="M9.6 7h-2L4.2 17h2.1l.7-2.2h3.4l.7 2.2h2.1L9.6 7zm-2 6l1.1-3.6L9.8 13H7.6zm6.5-6h2.1l3.6 10h-2.1L14.1 7z" fill="#18181b"/></svg>',
+    google: '<svg viewBox="0 0 24 24" width="14" height="14"><defs><linearGradient id="tm-g-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#4285f4"/><stop offset="45%" stop-color="#ea4335"/><stop offset="72%" stop-color="#fbbc05"/><stop offset="100%" stop-color="#34a853"/></linearGradient></defs><circle cx="12" cy="12" r="12" fill="#f4f4f5"/><path d="M12 3.5C12.7 8.4 15.6 11.3 20.5 12c-4.9.7-7.8 3.6-8.5 8.5-.7-4.9-3.6-7.8-8.5-8.5 4.9-.7 7.8-3.6 8.5-8.5z" fill="url(#tm-g-grad)"/></svg>',
+    openrouter: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#09090b"/><path d="M9.8 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zm0 2.3a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4zM14 9.5h4.2l-1.8-2 1.4-1.3L21.5 10l-3.7 3.8-1.4-1.3 1.8-1.8H14v-1.2z" fill="#c8ff00"/></svg>',
+    openai: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#09090b"/><circle cx="12" cy="12" r="5.5" fill="none" stroke="#ffffff" stroke-width="2" stroke-dasharray="5 2.5"/><circle cx="12" cy="12" r="2" fill="#ffffff"/></svg>',
+    xai: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#09090b"/><path d="M6.5 6.5l4.2 5.5-4.2 5.5h2.4l3-4 3 4h2.6l-4.4-5.7 4.1-5.3h-2.4l-2.8 3.7-2.9-3.7H6.5z" fill="#ffffff"/></svg>',
+    deepseek: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#5b6cf9"/><path d="M6 13.5c1.2-3.2 4.4-5 8-4.5 1.8.3 3.2 1.3 4 2.8-1.2-.2-2.2.2-2.9.9.9 1.3.4 3.2-1.4 3.8-2.6.9-6.2.1-7.7-3z" fill="#ffffff"/></svg>',
+    moonshot: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#09090b"/><path d="M5 9h14M4 12h16M5 15h14M7 18h10" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    zai: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#09090b"/><path d="M7 7.5h10v2l-6.4 5H17v2H7v-2l6.4-5H7v-2z" fill="#ffffff"/></svg>',
+    meta: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#0866ff"/><path d="M7.5 15.5c-1.8 0-3-1.4-3-3.5s1.2-3.5 3-3.5c2 0 3.3 2.1 4.5 3.8 1.2-1.7 2.5-3.8 4.5-3.8 1.8 0 3 1.4 3 3.5s-1.2 3.5-3 3.5c-2 0-3.3-2.1-4.5-3.8-1.2 1.7-2.5 3.8-4.5 3.8z" fill="none" stroke="#ffffff" stroke-width="1.9"/></svg>',
+    mistral: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#f4f4f5"/><path d="M6 7h3v3H6V7zm9 0h3v3h-3V7zM6 10h6v3H6v-3zm6 0h6v3h-6v-3zm-6 3h3v4H6v-4zm4.5 0h3v4h-3v-4zm4.5 0h3v4h-3v-4z" fill="#f97316"/></svg>',
+    groq: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#ef5b4a"/><circle cx="12" cy="10.5" r="3.2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M15.2 10.5v4.5a3 3 0 0 1-3 3h-1.8" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/></svg>',
+    qwen: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#6366f1"/><circle cx="11.5" cy="11.5" r="4.5" fill="none" stroke="#ffffff" stroke-width="2.1"/><path d="M14.5 14.5l3 3" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round"/></svg>',
+    bedrock: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="12" fill="#14b8a6"/><path d="M12 6l5 3v6l-5 3-5-3V9l5-3z" fill="none" stroke="#ffffff" stroke-width="1.8"/></svg>',
+    unknown: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="11" fill="rgba(161,161,170,0.22)" stroke="rgba(161,161,170,0.5)" stroke-width="1.5"/><text x="12" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="#a1a1aa" font-family="system-ui,sans-serif">?</text></svg>',
+    generic: '<svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="11" fill="rgba(129,140,248,0.24)" stroke="rgba(129,140,248,0.6)" stroke-width="1.5"/><circle cx="12" cy="12" r="4" fill="#c7d2fe"/></svg>'
+  };
+
+  function createProviderIconNode(providerKey, tooltipText, isMiniBadge) {
+    var wrap = document.createElement('span');
+    wrap.className = 'tm-pml-v7-ico' + (isMiniBadge ? ' mini-or' : '');
+    if (tooltipText) wrap.title = tooltipText;
+
+    var cached = harvestedIcons[providerKey];
+    var fallbackSvg = FALLBACK_PROVIDER_SVGS[providerKey] || FALLBACK_PROVIDER_SVGS.generic;
+
+    if (cached && cached.img) {
+      var img = document.createElement('img');
+      img.src = cached.img;
+      img.alt = providerKey;
+      img.className = 'tm-pml-v7-ico-img';
+      img.onerror = function () {
+        wrap.innerHTML = fallbackSvg;
+      };
+      wrap.appendChild(img);
+      return wrap;
+    }
+    if (cached && cached.svg) {
+      wrap.innerHTML = cached.svg;
+      var innerSvg = wrap.querySelector('svg');
+      if (innerSvg) {
+        innerSvg.setAttribute('width', isMiniBadge ? '12' : '14');
+        innerSvg.setAttribute('height', isMiniBadge ? '12' : '14');
+      }
+      return wrap;
+    }
+
+    wrap.innerHTML = fallbackSvg;
+    return wrap;
+  }
 
   function extractBareChatId() {
     var h = String(window.location.hash || '');
@@ -218,10 +410,17 @@
       if (id && title) {
         modelTitleById[id.toLowerCase()] = title;
       }
+      var iconUrl = m.iconURL || m.iconUrl || m.icon || '';
+      if (typeof iconUrl === 'string' && /^(?:https?:|data:image|\/)/i.test(iconUrl)) {
+        var pKey = detectIsOpenRouter(m, id, title) ? 'openrouter' : detectModelProviderKey(title, id);
+        if (pKey && pKey !== 'unknown' && pKey !== 'generic') {
+          saveHarvestedIcon(pKey, { img: iconUrl });
+        }
+      }
     });
   }
 
-  function collectAssistantModelsFromMessages(messagesArr, byUuidMap, outList, topTurnMap, isTopLevel) {
+  function collectAssistantModelsFromMessages(messagesArr, byUuidMap, orByUuidMap, outList, topTurnMap, orTopTurnMap, isTopLevel) {
     if (!Array.isArray(messagesArr)) return;
     var topTurnCounter = 0;
     messagesArr.forEach(function (msg) {
@@ -230,22 +429,36 @@
         var plain = extractPlainMsgText(msg.content);
         var cleanNorm = normSnippet(plain);
         var mdl = extractModelLabelFromMsg(msg);
+        var isOr = detectIsOpenRouter(msg, msg.model || '', mdl);
+        if (msg.modelInfo && typeof msg.modelInfo.iconURL === 'string' && /^(?:https?:|data:image|\/)/i.test(msg.modelInfo.iconURL)) {
+          var iconPKey = isOr ? 'openrouter' : detectModelProviderKey(mdl, msg.model || '');
+          saveHarvestedIcon(iconPKey, { img: msg.modelInfo.iconURL });
+        }
         if (mdl) {
-          if (msg.uuid) byUuidMap[String(msg.uuid)] = mdl;
-          if (msg.id) byUuidMap[String(msg.id)] = mdl;
+          if (msg.uuid) {
+            byUuidMap[String(msg.uuid)] = mdl;
+            orByUuidMap[String(msg.uuid)] = isOr;
+          }
+          if (msg.id) {
+            byUuidMap[String(msg.id)] = mdl;
+            orByUuidMap[String(msg.id)] = isOr;
+          }
           if (cleanNorm.length >= 4) {
-            outList.push({ normHead: cleanNorm.slice(0, 90), normTail: cleanNorm.slice(-70), model: mdl });
+            outList.push({ normHead: cleanNorm.slice(0, 90), normTail: cleanNorm.slice(-70), model: mdl, isOr: isOr });
           }
         }
         if (isTopLevel && cleanNorm.length >= 4) {
           topTurnCounter++;
-          if (mdl) topTurnMap[topTurnCounter] = mdl;
+          if (mdl) {
+            topTurnMap[topTurnCounter] = mdl;
+            orTopTurnMap[topTurnCounter] = isOr;
+          }
         }
       }
       if (Array.isArray(msg.threads)) {
         msg.threads.forEach(function (th) {
           if (th && Array.isArray(th.messages)) {
-            collectAssistantModelsFromMessages(th.messages, byUuidMap, outList, topTurnMap, false);
+            collectAssistantModelsFromMessages(th.messages, byUuidMap, orByUuidMap, outList, topTurnMap, orTopTurnMap, false);
           }
         });
       }
@@ -302,9 +515,11 @@
             if (!chatObj || typeof chatObj !== 'object') return;
 
             var byUuid = {};
+            var orByUuid = {};
             var entries = [];
             var byTurn = {};
-            collectAssistantModelsFromMessages(chatObj.messages, byUuid, entries, byTurn, true);
+            var orByTurn = {};
+            collectAssistantModelsFromMessages(chatObj.messages, byUuid, orByUuid, entries, byTurn, orByTurn, true);
 
             var resolvedAg = resolveAgentForChat(chatObj, charObjById);
             var lockedMdl = extractLockedAgentModel(resolvedAg);
@@ -317,12 +532,15 @@
               entries.length !== idbModelCache.assistantEntries.length;
             if (!changed) {
               Object.keys(byUuid).forEach(function (uk) {
-                if (idbModelCache.byUuid[uk] !== byUuid[uk]) changed = true;
+                if (idbModelCache.byUuid[uk] !== byUuid[uk] || idbModelCache.orByUuid[uk] !== orByUuid[uk]) changed = true;
               });
             }
             idbModelCache.byUuid = byUuid;
+            idbModelCache.orByUuid = orByUuid;
             idbModelCache.assistantEntries = entries;
             idbModelCache.byTurnIndex = byTurn;
+            idbModelCache.orByTurnIndex = orByTurn;
+            idbModelCache.hasAgent = !!resolvedAg;
             idbModelCache.lockedAgentModel = lockedMdl;
             idbModelCache.lockedAgentName = lockedName;
 
@@ -338,11 +556,11 @@
 
   function lookupGroundTruthModelFromIDB(blockEl, turnIdx, isPaged, domUuid) {
     var ck = getCanonicalKey();
-    if (idbModelCache.chatKey !== ck) return '';
+    if (idbModelCache.chatKey !== ck) return null;
 
     /* 1. Exact 1-to-1 UUID match (works for every page, thinking model, unlocked & locked Agents!) */
     if (domUuid && idbModelCache.byUuid && idbModelCache.byUuid[domUuid]) {
-      return idbModelCache.byUuid[domUuid];
+      return { model: idbModelCache.byUuid[domUuid], isOr: !!(idbModelCache.orByUuid && idbModelCache.orByUuid[domUuid]) };
     }
 
     /* 2. Markdown-stripped text fallback (only if DOM node lacked message-id-) */
@@ -355,19 +573,19 @@
           var ent = idbModelCache.assistantEntries[i];
           if (!ent.model) continue;
           if (ent.normHead && head.length >= 16 && (ent.normHead.indexOf(head.slice(0, 44)) !== -1 || blockText.indexOf(ent.normHead.slice(0, 44)) !== -1)) {
-            return ent.model;
+            return { model: ent.model, isOr: !!ent.isOr };
           }
           if (ent.normTail && tail.length >= 20 && blockText.indexOf(ent.normTail.slice(-34)) !== -1) {
-            return ent.model;
+            return { model: ent.model, isOr: !!ent.isOr };
           }
         }
       }
     }
 
     if (!isPaged && idbModelCache.byTurnIndex[turnIdx]) {
-      return idbModelCache.byTurnIndex[turnIdx];
+      return { model: idbModelCache.byTurnIndex[turnIdx], isOr: !!(idbModelCache.orByTurnIndex && idbModelCache.orByTurnIndex[turnIdx]) };
     }
-    return '';
+    return null;
   }
 
   /* Detect user sending a prompt or clicking Regenerate so new replies stamp immediately */
@@ -433,9 +651,16 @@
       var label = titleNode ? (titleNode.getAttribute('title') || titleNode.textContent || '') : (item.textContent || '');
       label = label.replace(/\s+(?:1M|164K|200K|128K|32K|NEW)$/i, '').trim();
       var keyAttr = item.getAttribute('data-model-picker-menu-key') || '';
+      var itemIco = extractIconDataFromElement(item);
       if (looksLikeModel(label)) {
         addModel(label);
         if (keyAttr) modelTitleById[keyAttr.toLowerCase()] = label;
+        if (itemIco) {
+          var itemPKey = (keyAttr.indexOf('/') !== -1 || /^[A-Za-z0-9._-]+:\s+/.test(label))
+            ? 'openrouter'
+            : detectModelProviderKey(label, keyAttr);
+          saveHarvestedIcon(itemPKey, itemIco);
+        }
       } else if (looksLikeModel(keyAttr)) {
         addModel(keyAttr);
       }
@@ -471,6 +696,10 @@
     '.tm-pml-v7-pill.paged:hover, .tm-pml-v7-pill.paged:focus-visible { background: rgba(52, 211, 153, 0.26); border-color: rgba(110, 231, 183, 0.75); color: #ecfdf5; }',
     '.tm-pml-v7-pill-action { display: none; font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.32); border: 1px solid rgba(255, 255, 255, 0.22); color: #fff; }',
     '.tm-pml-v7-pill:hover .tm-pml-v7-pill-action, .tm-pml-v7-pill:focus-visible .tm-pml-v7-pill-action { display: inline-flex; align-items: center; }',
+    '.tm-pml-v7-ico-group { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }',
+    '.tm-pml-v7-ico { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 999px; overflow: hidden; flex-shrink: 0; }',
+    '.tm-pml-v7-ico.mini-or { width: 13px; height: 13px; opacity: 0.94; }',
+    '.tm-pml-v7-ico-img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 999px; }',
     '.tm-pml-v7-btn { padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(129, 140, 248, 0.42); background: #27272a; color: #c7d2fe; font-size: 10px; font-weight: 600; cursor: pointer; }',
     '.tm-pml-v7-btn:hover { background: #3f3f46; color: #fff; }',
     '.tm-pml-v7-btn.compare { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }',
@@ -566,7 +795,20 @@
     );
   }
 
-  function setSavedModel(turnIdx, pageNum, modelName, isManual, domUuid) {
+  function isOpenRouterSlot(turnIdx, pageNum, domUuid, modelName) {
+    if (domUuid && idbModelCache.orByUuid && idbModelCache.orByUuid[domUuid] !== undefined) {
+      return !!idbModelCache.orByUuid[domUuid];
+    }
+    if (domUuid && orUuidMap[domUuid] !== undefined) return !!orUuidMap[domUuid];
+    var ck = getCanonicalKey();
+    var slotKey = ck + '#' + turnIdx + ':' + String(pageNum || '1');
+    if (orSlotMap[slotKey] !== undefined) return !!orSlotMap[slotKey];
+    var s = String(modelName || '').trim();
+    /* Heuristic fallback for OpenRouter-formatted titles like "Anthropic: Claude Sonnet 4.5" or "Google: Gemini 4 Hydrogen" */
+    return /^(?:openrouter|anthropic|google|openai|deepseek|xai|meta|mistral|moonshot|qwen)\s*:\s+/i.test(s) || s.indexOf('/') !== -1;
+  }
+
+  function setSavedModel(turnIdx, pageNum, modelName, isManual, domUuid, isOrFlag) {
     var clean = (modelName || '').trim();
     if (!clean) return;
     addModel(clean);
@@ -581,6 +823,14 @@
     if (domUuid) {
       uuidLedger[domUuid] = clean;
       saveJson(UUID_LEDGER_KEY, uuidLedger);
+      if (typeof isOrFlag === 'boolean') {
+        orUuidMap[domUuid] = isOrFlag;
+        saveJson(OR_UUID_KEY, orUuidMap);
+      }
+    }
+    if (typeof isOrFlag === 'boolean') {
+      orSlotMap[ck + '#' + tStr + ':' + pStr] = isOrFlag;
+      saveJson(OR_SLOT_KEY, orSlotMap);
     }
 
     if (isManual) {
@@ -715,6 +965,7 @@
   function render() {
     if (!moduleEnabled) return;
     ensureStyle();
+    harvestIconsFromTypingMindDOM();
     var ck = getCanonicalKey();
     var blocks = Core ? Core.getAssistantBlocks() : [];
     var selectedNow = getSelectedModelNow();
@@ -749,21 +1000,22 @@
       /* 1. Ground-truth from TypingMind's own IndexedDB CHAT_<id> record (by exact message UUID!):
             Always self-corrects stale non-manual labels, NEVER touches user's manual Set/Override! */
       if (!manual) {
-        var idbModel = lookupGroundTruthModelFromIDB(blockEl, turnIdx, pInfo.isPaged, domUuid);
-        if (idbModel && looksLikeModel(idbModel)) {
-          if (saved !== idbModel) {
-            setSavedModel(turnIdx, pInfo.page, idbModel, false, domUuid);
+        var idbMatch = lookupGroundTruthModelFromIDB(blockEl, turnIdx, pInfo.isPaged, domUuid);
+        if (idbMatch && idbMatch.model && looksLikeModel(idbMatch.model)) {
+          if (saved !== idbMatch.model || (domUuid && orUuidMap[domUuid] !== idbMatch.isOr)) {
+            setSavedModel(turnIdx, pInfo.page, idbMatch.model, false, domUuid, idbMatch.isOr);
           }
-          saved = idbModel;
+          saved = idbMatch.model;
         } else if (domUuid && uuidLedger[domUuid] && looksLikeModel(uuidLedger[domUuid])) {
           /* Persisted UUID label from Backfill (stays pinned even if pages shift or Agent lock is later removed!) */
           if (saved !== uuidLedger[domUuid]) {
-            setSavedModel(turnIdx, pInfo.page, uuidLedger[domUuid], false, domUuid);
+            setSavedModel(turnIdx, pInfo.page, uuidLedger[domUuid], false, domUuid, orUuidMap[domUuid]);
           }
           saved = uuidLedger[domUuid];
         } else if (!saved && idbModelCache.chatKey === ck && idbModelCache.lockedAgentModel) {
           /* Explicitly locked Agent fallback (ONLY when Agent has a real model lock, never guesses unlocked Agents!) */
-          setSavedModel(turnIdx, pInfo.page, idbModelCache.lockedAgentModel, false, domUuid);
+          var lkIsOr = detectIsOpenRouter(null, '', idbModelCache.lockedAgentModel);
+          setSavedModel(turnIdx, pInfo.page, idbModelCache.lockedAgentModel, false, domUuid, lkIsOr);
           saved = idbModelCache.lockedAgentModel;
         }
       }
@@ -779,14 +1031,34 @@
 
       if (!saved && !manual && selectedNow && (isActivelyStreamingLatest || wasJustStreamed || justSentRecent)) {
         if (cleanLen > 4) {
-          setSavedModel(turnIdx, pInfo.page, selectedNow, false, domUuid);
+          var liveIsOr = /^[A-Za-z0-9._-]+:\s+/.test(selectedNow) || selectedNow.indexOf('/') !== -1;
+          setSavedModel(turnIdx, pInfo.page, selectedNow, false, domUuid, liveIsOr);
           saved = selectedNow;
+        }
+      }
+
+      /* Harvest real TypingMind model avatar from non-Agent reply blocks (never steals custom Agent character portraits!) */
+      if (saved && idbModelCache.chatKey === ck && !idbModelCache.hasAgent) {
+        var rbScope = blockEl.closest('[data-element-id="response-block"]') || blockEl;
+        var avWrap = rbScope.querySelector(':scope > div.absolute, :scope > div:first-child');
+        if (avWrap && !avWrap.closest('[data-tm-ui="1"]')) {
+          var avIco = extractIconDataFromElement(avWrap);
+          if (avIco) {
+            var avOr = isOpenRouterSlot(turnIdx, pInfo.page, domUuid, saved);
+            var avTargetKey = avOr ? 'openrouter' : detectModelProviderKey(saved, '');
+            if (avTargetKey && avTargetKey !== 'unknown' && avTargetKey !== 'generic') {
+              saveHarvestedIcon(avTargetKey, avIco);
+            }
+          }
         }
       }
 
       var isUnknown = !saved;
       var actionText = manual ? '✎ Override' : '✎ Set';
-      var text = (isUnknown ? 'Unknown' : saved) + (pInfo.isPaged ? ' [' + pInfo.label + ']' : '');
+      var viaOr = !isUnknown && isOpenRouterSlot(turnIdx, pInfo.page, domUuid, saved);
+      var providerKey = isUnknown ? 'unknown' : detectModelProviderKey(saved, '');
+      var cleanLabel = isUnknown ? 'Unknown' : cleanPillDisplayText(saved, providerKey);
+      var text = cleanLabel + (pInfo.isPaged ? ' [' + pInfo.label + ']' : '');
       var wantPicker = activePickerId === slotId;
 
       var row = blockEl.querySelector(':scope > .tm-pml-v7-row');
@@ -808,7 +1080,8 @@
       var showPageTools = pInfo.isPaged && Core && Core.isEnabled('pageCompare');
       var showFollowupSplit = showPageTools && turnIdx > 1 && !Core.isSplitChild && window.innerWidth >= 640;
       var showExpDel = showPageTools && Core.isExperimentalDeleteEnabled();
-      var sig = '🤖 ' + text + '|' + (manual ? 'M' : 'A') + '|' + (showFollowupSplit ? 'S' : '0') + '|' + (showExpDel ? 'D' : 'N');
+      var icoVer = (harvestedIcons[providerKey] ? (harvestedIcons[providerKey].img || 's') : 'f') + '|' + (viaOr && harvestedIcons.openrouter ? (harvestedIcons.openrouter.img || 's') : 'n');
+      var sig = providerKey + '|' + (viaOr ? 'OR' : 'DR') + '|' + text + '|' + (manual ? 'M' : 'A') + '|' + (showFollowupSplit ? 'S' : '0') + '|' + (showExpDel ? 'D' : 'N') + '|' + icoVer;
 
       var pill = row.querySelector('.tm-pml-v7-pill');
       var hasPicker = !!row.querySelector('.tm-pml-v7-picker');
@@ -826,18 +1099,26 @@
         pill.className = 'tm-pml-v7-pill' + (isUnknown ? ' unknown' : (pInfo.isPaged ? ' paged' : ''));
         pill.dataset.slotId = slotId;
         pill.dataset.renderSig = sig;
-        pill.title = manual
+        pill.title = (viaOr ? 'Routed via OpenRouter • ' : '') + (manual
           ? 'Manually set model — click to Override or Clear'
-          : 'Click to Set model manually';
+          : 'Click to Set model manually');
+
+        var icoGroup = document.createElement('span');
+        icoGroup.className = 'tm-pml-v7-ico-group';
+        if (viaOr && providerKey !== 'openrouter') {
+          icoGroup.appendChild(createProviderIconNode('openrouter', 'Routed via OpenRouter', true));
+        }
+        icoGroup.appendChild(createProviderIconNode(providerKey, saved || 'Unknown model', false));
 
         var lblSpan = document.createElement('span');
         lblSpan.className = 'tm-pml-v7-pill-label';
-        lblSpan.textContent = '🤖 ' + text;
+        lblSpan.textContent = text;
 
         var actSpan = document.createElement('span');
         actSpan.className = 'tm-pml-v7-pill-action';
         actSpan.textContent = actionText;
 
+        pill.appendChild(icoGroup);
         pill.appendChild(lblSpan);
         pill.appendChild(actSpan);
         pill.onclick = function (e) {
@@ -988,9 +1269,10 @@
                     }
                     var existingSlot = (ledger[ck] && ledger[ck][tStr] && ledger[ck][tStr][pStr]) || '';
                     var directMdl = extractModelLabelFromMsg(msg);
+                    var directIsOr = detectIsOpenRouter(msg, msg.model || '', directMdl);
                     if (directMdl && looksLikeModel(directMdl)) {
                       if (existingSlot && existingSlot !== directMdl) staleCorrected++;
-                      directUpdates.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: directMdl });
+                      directUpdates.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: directMdl, isOr: directIsOr });
                       modelBreakdown[directMdl] = (modelBreakdown[directMdl] || 0) + 1;
                     } else if (lockedModel) {
                       if (!lockedUpdatesByAgent[lockedAgKey]) {
@@ -1004,7 +1286,7 @@
                         };
                       }
                       lockedUpdatesByAgent[lockedAgKey].chatIds[entry.bareId] = true;
-                      lockedUpdatesByAgent[lockedAgKey].items.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: lockedModel });
+                      lockedUpdatesByAgent[lockedAgKey].items.push({ chatKey: ck, turnIdx: localAiTurn, pageNum: pStr, uuid: uuid, model: lockedModel, isOr: detectIsOpenRouter(null, '', lockedModel) });
                     } else {
                       unknownCount++;
                     }
@@ -1126,12 +1408,16 @@
             var totalSaved = 0;
             function applyRec(it) {
               addModel(it.model);
-              if (it.uuid) uuidLedger[it.uuid] = it.model;
+              if (it.uuid) {
+                uuidLedger[it.uuid] = it.model;
+                orUuidMap[it.uuid] = !!it.isOr;
+              }
               if (!ledger[it.chatKey]) ledger[it.chatKey] = {};
               var ts = String(it.turnIdx);
               if (!ledger[it.chatKey][ts]) ledger[it.chatKey][ts] = {};
               if (!(manualMap[it.chatKey] && manualMap[it.chatKey][ts] && manualMap[it.chatKey][ts][it.pageNum])) {
                 ledger[it.chatKey][ts][it.pageNum] = it.model;
+                orSlotMap[it.chatKey + '#' + ts + ':' + it.pageNum] = !!it.isOr;
               }
               totalSaved++;
             }
@@ -1140,6 +1426,8 @@
               if (ag.enabled) ag.items.forEach(applyRec);
             });
             saveJson(UUID_LEDGER_KEY, uuidLedger);
+            saveJson(OR_UUID_KEY, orUuidMap);
+            saveJson(OR_SLOT_KEY, orSlotMap);
             saveJson(LEDGER_KEY, ledger);
             saveJson(MODELS_KEY, modelsList);
             bg.remove();
@@ -1188,7 +1476,7 @@
           streamingSlotSeenAt = 0;
           lastLatestBlockKey = '';
           lastLatestBlockLen = 0;
-          idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, byUuid: {}, assistantEntries: [], byTurnIndex: {}, lockedAgentModel: '', lockedAgentName: '' };
+          idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, byUuid: {}, orByUuid: {}, assistantEntries: [], byTurnIndex: {}, orByTurnIndex: {}, hasAgent: false, lockedAgentModel: '', lockedAgentName: '' };
           refreshIdbModelsForCurrentChat(true);
           setTimeout(render, 150);
         });
