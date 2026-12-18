@@ -366,6 +366,7 @@
     detectedGuidelineDocName: '',
     detectedGuidelineSource: 'none', // 'agent' | 'manual' | 'none'
     savedSystemAgentKey: '',
+    agentDocCacheMap: {}, // agentKey -> { blobId, name, text, cachedAt }
     lastStorageDiagnostic: null,
     savedGuidelinesLibrary: [],
     idbLoadedReady: false
@@ -447,6 +448,7 @@
         store.put(state.savedGuidelinesText || '', 'guidelines_doc');
         store.put(state.detectedGuidelineDocName || '', 'guidelines_doc_name');
         store.put(state.savedGuidelinesLibrary || [], 'guidelines_library');
+        store.put(state.agentDocCacheMap || {}, 'agent_doc_cache');
         store.put(serializeRules(state.sysExtractedRules) || [], 'sys_extracted_rules');
       } catch (e) {}
     });
@@ -467,9 +469,11 @@
         var r3 = store.get('guidelines_doc_name');
         var r4 = store.get('sys_extracted_rules');
         var r5 = store.get('guidelines_library');
+        var r6 = store.get('agent_doc_cache');
         tx.oncomplete = function () {
           if (typeof r1.result === 'string' && r1.result) state.savedSystemText = r1.result;
           if (Array.isArray(r5.result)) state.savedGuidelinesLibrary = r5.result;
+          if (r6.result && typeof r6.result === 'object') state.agentDocCacheMap = r6.result;
           if (state.activeGuidelineId && state.savedGuidelinesLibrary.length) {
             var foundG = state.savedGuidelinesLibrary.find(function (g) { return g.id === state.activeGuidelineId; });
             if (foundG) {
@@ -1232,7 +1236,11 @@
     if (typeof rec === 'string') return (rec.indexOf('[File Attachment:') === 0 && rec.length < 180) ? '' : rec;
     if (typeof rec !== 'object') return '';
     var direct = rec.rawText || rec.extractedText || rec.fullText || rec.content || rec.text || rec.body || rec.data || rec.markdown || '';
-    if (typeof direct === 'string' && direct.length > 80 && direct.indexOf('[File Attachment:') !== 0) return direct;
+    if (typeof direct === 'string' && direct.length > 60 && direct.indexOf('[File Attachment:') !== 0) return direct;
+    if (rec.value !== undefined && rec.value !== null) {
+      var fromVal = extractDocTextFromRecord(rec.value);
+      if (fromVal) return fromVal;
+    }
     if (rec.file && typeof rec.file === 'object') {
       var fromFile = extractDocTextFromRecord(rec.file);
       if (fromFile) return fromFile;
@@ -1381,10 +1389,10 @@
         return;
       }
       if (typeof docItem === 'object') {
-        var nestedBlob = docItem.blob || docItem.file || docItem.data;
+        var nestedBlob = docItem.blob || docItem.file || docItem.data || docItem.value;
         if (typeof Blob !== 'undefined' && nestedBlob instanceof Blob) {
-          var bNm = docItem.fileName || docItem.name || docItem.title || nestedBlob.name || fallbackKey || 'Document';
-          var bId = docItem.id || docItem.docId || docItem.fileId || fallbackKey;
+          var bNm = (docItem.metadata && (docItem.metadata.name || docItem.metadata.fileName)) || docItem.fileName || docItem.name || docItem.title || nestedBlob.name || fallbackKey || 'Document';
+          var bId = docItem.blobID || docItem.id || docItem.docId || docItem.fileId || fallbackKey;
           pendingBlobReads.push(new Promise(function (resolve) {
             if (typeof nestedBlob.text === 'function') {
               nestedBlob.text().then(function (txt) {
@@ -1398,12 +1406,21 @@
       }
       var extracted = extractDocTextFromRecord(docItem);
       if (!extracted) return;
-      var id = (typeof docItem === 'object' ? (docItem.id || docItem.docId || docItem.fileId || docItem.key) : '') || fallbackKey;
-      var nm = (typeof docItem === 'object' ? (docItem.title || docItem.fileName || docItem.name) : '') || fallbackKey || 'Document';
+      var id = (typeof docItem === 'object' ? (docItem.blobID || docItem.id || docItem.docId || docItem.fileId || docItem.key) : '') || fallbackKey;
+      var nm = (typeof docItem === 'object' ? ((docItem.metadata && (docItem.metadata.name || docItem.metadata.fileName || docItem.metadata.title)) || docItem.title || docItem.fileName || docItem.name) : '') || fallbackKey || 'Document';
       var cleanNm = String(nm).trim();
       var entry = { id: id, name: cleanNm, text: extracted };
       allLargeDocs.push(entry);
-      if (id) docsById[id] = entry;
+      if (id) {
+        docsById[id] = entry;
+        var bareBlob = String(id).replace(/^CLIENT_CACHE_(?:attachment-)?/i, '');
+        if (bareBlob && bareBlob !== id) docsById[bareBlob] = entry;
+      }
+      if (fallbackKey && fallbackKey !== id) {
+        docsById[fallbackKey] = entry;
+        var bareFk = String(fallbackKey).replace(/^CLIENT_CACHE_(?:attachment-)?/i, '');
+        if (bareFk && bareFk !== fallbackKey) docsById[bareFk] = entry;
+      }
       if (cleanNm) {
         docsByName[cleanNm.toLowerCase()] = entry;
         docsByName[cleanNm.replace(/\.[^.]+$/, '').toLowerCase()] = entry;
@@ -1478,7 +1495,7 @@
                       }
                       if (ks.indexOf('CHARACTER_') === 0 || /character|agent/i.test(ks)) {
                         registerAgentContainer(mv, 0);
-                      } else if (ks.indexOf('DOCUMENT_') === 0 || ks.indexOf('FILE_') === 0 || ks.indexOf('KB_') === 0 || /document|training|knowledge|file/i.test(ks)) {
+                      } else if (ks.indexOf('CLIENT_CACHE_') === 0 || ks.indexOf('DOCUMENT_') === 0 || ks.indexOf('FILE_') === 0 || ks.indexOf('KB_') === 0 || /document|training|knowledge|file|attachment/i.test(ks)) {
                         if (Array.isArray(mv)) mv.forEach(function (di) { registerDocObj(di, ks); });
                         else if (mv) registerDocObj(mv, ks);
                       } else if (ks.indexOf('TM_') === 0 && mv && typeof mv === 'object') {
@@ -1609,21 +1626,105 @@
 
       var kChunks = [];
       var docNames = [];
+      var trainingFilesDetail = [];
+      var pendingCloudPulls = [];
+      var matchedAgKey = ((matchedAgent && (matchedAgent.title || matchedAgent.name)) || visibleAgentName || '').toLowerCase().trim();
+
+      function findUrlInObj(obj) {
+        if (!obj || typeof obj !== 'object') return '';
+        var urlKeys = ['url', 'downloadURL', 'downloadUrl', 'fileURL', 'fileUrl', 'signedUrl', 'signedURL', 'publicUrl', 'publicURL', 'src'];
+        for (var ui = 0; ui < urlKeys.length; ui++) {
+          var uv = obj[urlKeys[ui]];
+          if (typeof uv === 'string' && /^https?:\/\//i.test(uv)) return uv;
+        }
+        return '';
+      }
+
       function collectDocsArray(rawDocs) {
         if (!Array.isArray(rawDocs)) return;
         rawDocs.forEach(function (d) {
           if (!d) return;
           var cleanFile = '';
           var resolved = null;
+          var resolvedFrom = 'none';
           if (typeof d === 'string') {
             var attachMatch = d.match(/\[File Attachment:\s*([^\]]+?)(?:\s*\([^)]+\))?\]/i);
             cleanFile = attachMatch ? attachMatch[1].trim() : d.trim();
-            resolved = docsById[d] || docsByName[cleanFile.toLowerCase()] || docsByName[cleanFile.replace(/\.[^.]+$/, '').toLowerCase()];
+            resolved = docsById[d] || docsById['CLIENT_CACHE_attachment-' + d] || docsByName[cleanFile.toLowerCase()] || docsByName[cleanFile.replace(/\.[^.]+$/, '').toLowerCase()];
+            if (resolved) resolvedFrom = 'local-idb';
           } else if (typeof d === 'object') {
-            cleanFile = (d.title || d.fileName || d.name || '').trim();
+            var meta = (d.metadata && typeof d.metadata === 'object') ? d.metadata : null;
+            var syncObj = (d.sync && typeof d.sync === 'object') ? d.sync : null;
+            cleanFile = ((meta && (meta.name || meta.fileName || meta.title || meta.originalName)) || d.title || d.fileName || d.name || '').trim();
+            var blobId = String(d.blobID || d.blobId || '').trim();
+            var itemId = String(d.id || d.docId || d.fileId || '').trim();
             var directBody = extractDocTextFromRecord(d);
-            if (directBody) resolved = { name: cleanFile || 'Document', text: directBody };
-            else resolved = (d.id && docsById[d.id]) || (cleanFile && docsByName[cleanFile.toLowerCase()]) || (cleanFile && docsByName[cleanFile.replace(/\.[^.]+$/, '').toLowerCase()]);
+            if (directBody) {
+              resolved = { name: cleanFile || 'Document', text: directBody };
+              resolvedFrom = 'inline-text';
+            } else {
+              resolved =
+                (blobId && (docsById[blobId] || docsById['CLIENT_CACHE_attachment-' + blobId] || docsById['attachment-' + blobId])) ||
+                (itemId && (docsById[itemId] || docsById['CLIENT_CACHE_attachment-' + itemId])) ||
+                (cleanFile && docsByName[cleanFile.toLowerCase()]) ||
+                (cleanFile && docsByName[cleanFile.replace(/\.[^.]+$/, '').toLowerCase()]) ||
+                null;
+              if (resolved) resolvedFrom = 'local-idb';
+            }
+
+            /* Check our own per-Agent local IndexedDB doc cache (keyed by Agent + blobID) */
+            var cachedAgDoc = matchedAgKey && state.agentDocCacheMap && state.agentDocCacheMap[matchedAgKey];
+            if (!resolved && cachedAgDoc && cachedAgDoc.text && (!blobId || !cachedAgDoc.blobId || cachedAgDoc.blobId === blobId)) {
+              resolved = { name: cleanFile || cachedAgDoc.name || 'Cached Guidelines', text: cachedAgDoc.text };
+              resolvedFrom = 'local-agent-cache';
+            }
+
+            /* If not cached yet and TypingMind exposes a direct URL on metadata/sync, pull once & cache per Agent! */
+            var directUrl = findUrlInObj(d) || findUrlInObj(meta) || findUrlInObj(syncObj);
+            if (!resolved && directUrl && typeof fetch === 'function') {
+              resolvedFrom = 'cloud-url-pull';
+              pendingCloudPulls.push(
+                fetch(directUrl).then(function (r) {
+                  if (!r.ok) return '';
+                  return r.text();
+                }).then(function (txt) {
+                  if (txt && txt.trim().length > 60) {
+                    var finalNm = cleanFile || 'Agent Guidelines.txt';
+                    if (docNames.indexOf(finalNm) === -1) docNames.push(finalNm);
+                    if (kChunks.indexOf(txt) === -1) kChunks.push(txt);
+                    if (matchedAgKey) {
+                      state.agentDocCacheMap[matchedAgKey] = { blobId: blobId || itemId, name: finalNm, text: txt, cachedAt: Date.now() };
+                      saveLargeDocsToIDB();
+                    }
+                  }
+                }).catch(function () {})
+              );
+            }
+
+            if (d.blobID !== undefined || d.sync !== undefined || d.metadata !== undefined) {
+              trainingFilesDetail.push({
+                id: itemId.slice(0, 40),
+                blobID: blobId.slice(0, 40),
+                type: d.type || '',
+                textLen: typeof d.text === 'string' ? d.text.length : 0,
+                metaName: cleanFile,
+                metaKeys: meta ? Object.keys(meta).slice(0, 12) : [],
+                syncKeys: syncObj ? Object.keys(syncObj).slice(0, 12) : (typeof d.sync === 'string' ? d.sync : []),
+                hasDirectUrl: !!directUrl,
+                resolvedFrom: resolvedFrom
+              });
+            }
+
+            /* Save freshly resolved Agent Guidelines into per-Agent local cache (only ~50 KB, instant next load!) */
+            if (resolved && resolved.text && matchedAgKey && resolvedFrom !== 'local-agent-cache') {
+              state.agentDocCacheMap[matchedAgKey] = {
+                blobId: blobId || itemId,
+                name: cleanFile || resolved.name || 'Agent Guidelines.txt',
+                text: resolved.text,
+                cachedAt: Date.now()
+              };
+              saveLargeDocsToIDB();
+            }
           }
 
           if (cleanFile && docNames.indexOf(cleanFile) === -1) docNames.push(cleanFile);
@@ -1693,6 +1794,7 @@
         agentName: result.agentName || visibleAgentName || '(not matched)',
         activeChatId: result.activeChatId || '(unknown)',
         totalFullAgentsIndexed: Object.keys(agentsById).length,
+        trainingFilesDetail: trainingFilesDetail,
         agentFieldShapes: agentFieldShapes,
         nonChatKeyvalKeys: diagNonChatKeyval,
         localStorageAgentKeys: diagLocalStorage,
@@ -1726,11 +1828,18 @@
         });
       }
 
-      if (docNames.length > 0) result.knowledgeDocName = docNames.join(', ');
-      if (kChunks.length > 0) result.knowledgeText = kChunks.join('\n\n---\n\n');
+      function finishResult() {
+        if (docNames.length > 0) result.knowledgeDocName = docNames.join(', ');
+        if (kChunks.length > 0) result.knowledgeText = kChunks.join('\n\n---\n\n');
+        storeCache = { data: result, expiresAt: Date.now() + 12000 };
+        callback(result);
+      }
 
-      storeCache = { data: result, expiresAt: Date.now() + 12000 };
-      callback(result);
+      if (pendingCloudPulls.length > 0 && typeof Promise !== 'undefined') {
+        Promise.all(pendingCloudPulls).then(finishResult).catch(finishResult);
+      } else {
+        finishResult();
+      }
     }
   }
 
@@ -3561,15 +3670,6 @@ function stripExistingPatchFromPromptText(text) {
             pillChildren.push(el(doc, 'span', {
               class: 'tm-sl-occ-turn' + (occObj.isLatestTurn ? ' latest' : ''),
               text: turnLabel
-            }));
-          }
-          if (occObj.modelName) {
-            var shortModel = occObj.modelName.replace(/^[^:]+:\s*/, '').slice(0, 16);
-            pillChildren.push(el(doc, 'span', {
-              class: 'tm-sl-occ-turn',
-              style: { background: 'rgba(129, 140, 248, 0.16)', color: '#c7d2fe', borderColor: 'rgba(129, 140, 248, 0.36)' },
-              title: 'Generated by ' + occObj.modelName,
-              text: '🤖 ' + shortModel
             }));
           }
           if (occObj.carriedOverCount && !showDupesForCard) {

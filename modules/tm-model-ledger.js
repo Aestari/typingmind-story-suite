@@ -370,15 +370,18 @@
     return formatModelDisplayName(candidate);
   }
 
-  /* Detect an explicitly model-locked Agent (like "Perplexed V.3.6 -> Model: Claude Sonnet 4.5 🔒").
-     Unlocked Agents (like "NeuModel - AuthorialMix") have NO assigned model field and return ''. */
+  /* Detect an explicitly model-locked Agent (TypingMind stores defaultModel + isEnforceDefaultModel: true!).
+     Unlocked Agents have isEnforceDefaultModel: false or no locked model and return ''. */
   function extractLockedAgentModel(agentObj) {
     if (!agentObj || typeof agentObj !== 'object') return '';
-    if (agentObj.lockModel === false || agentObj.isModelLocked === false || agentObj.modelLocked === false || agentObj.assignModel === false) {
+    if (agentObj.isEnforceDefaultModel === false || agentObj.lockModel === false || agentObj.isModelLocked === false || agentObj.modelLocked === false || agentObj.assignModel === false) {
       return '';
     }
     var raw = '';
-    if (agentObj.modelInfo && typeof agentObj.modelInfo === 'object') {
+    if (agentObj.isEnforceDefaultModel === true && typeof agentObj.defaultModel === 'string' && agentObj.defaultModel.trim()) {
+      raw = agentObj.defaultModel;
+    }
+    if (!raw && agentObj.modelInfo && typeof agentObj.modelInfo === 'object') {
       raw = agentObj.modelInfo.title || agentObj.modelInfo.name || agentObj.modelInfo.id || '';
     }
     if (!raw && typeof agentObj.lockedModel === 'string') raw = agentObj.lockedModel;
