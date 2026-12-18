@@ -958,8 +958,8 @@
       'body.tm-split-host-active #' + TOP_BTN_ID + ', body.tm-split-host-active #' + BOT_BTN_ID + ' {',
       '  display: none !important;',
       '}',
-      '@media (max-width: 639px) {',
-      '  #' + TOP_BTN_ID + ', #' + BOT_BTN_ID + ' { width: 30px; height: 30px; font-size: 14px; }',
+      '@media (max-width: 768px) {',
+      '  #' + TOP_BTN_ID + ', #' + BOT_BTN_ID + ' { width: 44px; height: 44px; font-size: 20px; }',
       '}'
     ].join('\n');
 
@@ -1037,8 +1037,9 @@
       var rect = (sc && sc.getBoundingClientRect) ? sc.getBoundingClientRect() : { left: 0, width: window.innerWidth, top: 48, bottom: window.innerHeight - 96 };
       if (!rect.width || rect.width < 120) return false;
       var cx = Math.round(rect.left + rect.width / 2);
+      var isMob = window.innerWidth <= 768;
       var topY = Math.max(54, Math.round(rect.top + 14));
-      var botY = Math.min(window.innerHeight - 86, Math.round(rect.bottom - 44));
+      var botY = Math.min(window.innerHeight - (isMob ? 98 : 86), Math.round(rect.bottom - (isMob ? 56 : 44)));
       topBtn.style.left = cx + 'px';
       topBtn.style.top = topY + 'px';
       botBtn.style.left = cx + 'px';

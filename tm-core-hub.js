@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.4.4';
+  var VERSION = '2.4.5';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -524,10 +524,51 @@
   /* Detect whether TypingMind is actively streaming an AI response */
   function isAIStreaming() {
     var stopBtn = document.querySelector(
-      'button[data-element-id="stop-generating-button"], button[aria-label*="Stop"], button[title*="Stop generating"]'
+      'button[data-element-id="stop-generating-button"], button[data-element-id="abort-button"], button[aria-label*="Stop"], button[title*="Stop"]'
     );
     if (stopBtn && stopBtn.offsetParent !== null) return true;
+    var endPart = document.querySelector('[data-element-id="chat-space-end-part"]');
+    if (endPart) {
+      var btns = endPart.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i].closest('[data-tm-ui="1"]') || btns[i].offsetParent === null) continue;
+        var t = (btns[i].textContent || '').trim();
+        if (/^stop(?:\s+generating)?$/i.test(t)) return true;
+      }
+    }
     return false;
+  }
+
+  /* Suppress TypingMind's random native "List some more" follow-up suggestion pill */
+  function suppressListSomeMoreButtons() {
+    var scopes = [
+      document.querySelector('[data-element-id="chat-space-middle-part"]'),
+      document.querySelector('[data-element-id="chat-space-end-part"]')
+    ];
+    for (var s = 0; s < scopes.length; s++) {
+      var root = scopes[s];
+      if (!root) continue;
+      var btns = root.querySelectorAll('button:not([data-tm-hidden-lsm="1"])');
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        if (b.closest('[data-tm-ui="1"]')) continue;
+        var txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        if (/^list\s+some\s+more[.!?…]*$/i.test(txt)) {
+          b.setAttribute('data-tm-hidden-lsm', '1');
+          b.style.setProperty('display', 'none', 'important');
+          var par = b.parentElement;
+          if (par && par !== root && !par.closest('[data-element-id="response-block"]')) {
+            var anyVisibleSibling = Array.from(par.children).some(function (ch) {
+              return ch !== b && ch.getAttribute('data-tm-hidden-lsm') !== '1' && ch.style.display !== 'none';
+            });
+            if (!anyVisibleSibling) {
+              par.setAttribute('data-tm-hidden-lsm', '1');
+              par.style.setProperty('display', 'none', 'important');
+            }
+          }
+        }
+      }
+    }
   }
 
   /* --- Single Shared Smart DOM Observer & Chat Switch Dispatcher --- */
@@ -551,6 +592,7 @@
 
   function scheduleSubscribers() {
     notifyChatChangeIfNeeded();
+    suppressListSomeMoreButtons();
     var streaming = isAIStreaming() || mutationBurstCount > 12;
     Object.keys(domSubscribers).forEach(function (id) {
       var sub = domSubscribers[id];
@@ -2145,6 +2187,7 @@
     syncLazySplitButton();
     if (Object.keys(composerButtons).length > 0) ensureComposerDock();
     syncLazyDocxButton();
+    suppressListSomeMoreButtons();
   }
 
   onDomChange('tm-core-dock', syncAllDocks, { debounce: 260, pauseDuringStream: true });

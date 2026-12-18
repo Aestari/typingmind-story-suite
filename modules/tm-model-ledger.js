@@ -34,9 +34,185 @@
   var activePickerId = '';
   var moduleEnabled = Core ? Core.isEnabled('modelLedger') : true;
 
-  /* Track ONLY actively streaming reply slot so historical/flipped pages NEVER get arbitrarily stamped */
+  /* Track actively streaming reply slot + recent Send/Regenerate + text growth so new replies stamp immediately */
   var streamingSlotId = '';
   var streamingSlotSeenAt = 0;
+  var lastSendActionAt = 0;
+  var lastLatestBlockKey = '';
+  var lastLatestBlockLen = 0;
+  var lastBlockCountForChat = {};
+
+  /* Ground-truth IndexedDB chat model cache (reads TypingMind's own saved msg.model per message/branch!) */
+  var idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, assistantEntries: [], byTurnIndex: {} };
+
+  function extractBareChatId() {
+    var h = String(window.location.hash || '');
+    var m = h.match(/chat=([A-Za-z0-9_-]+)/i);
+    if (m && m[1]) return m[1];
+    var ck = getCanonicalKey();
+    var m2 = ck.match(/chat=([A-Za-z0-9_-]+)/i);
+    if (m2 && m2[1]) return m2[1];
+    if (/^[A-Za-z0-9_-]{6,40}$/.test(ck)) return ck;
+    return '';
+  }
+
+  function extractPlainMsgText(content) {
+    if (!content) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content.map(function (part) {
+        if (typeof part === 'string') return part;
+        if (part && typeof part.text === 'string') return part.text;
+        return '';
+      }).filter(Boolean).join('\n');
+    }
+    return '';
+  }
+
+  function normSnippet(str) {
+    return String(str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function extractModelLabelFromMsg(msg, fallbackChatModel) {
+    if (!msg || typeof msg !== 'object') return '';
+    var candidate = '';
+    if (msg.modelInfo && typeof msg.modelInfo === 'object') {
+      candidate = msg.modelInfo.title || msg.modelInfo.name || msg.modelInfo.id || '';
+    }
+    if (!candidate && typeof msg.model === 'string') {
+      candidate = msg.model;
+    }
+    if (!candidate && typeof msg.modelID === 'string') {
+      candidate = msg.modelID;
+    }
+    if (!candidate && fallbackChatModel) {
+      candidate = fallbackChatModel;
+    }
+    return String(candidate || '').trim();
+  }
+
+  function collectAssistantModelsFromMessages(messagesArr, outList, topTurnMap, isTopLevel) {
+    if (!Array.isArray(messagesArr)) return;
+    var topTurnCounter = 0;
+    messagesArr.forEach(function (msg) {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.role === 'assistant') {
+        var plain = extractPlainMsgText(msg.content);
+        var cleanNorm = normSnippet(plain);
+        var mdl = extractModelLabelFromMsg(msg, '');
+        if (mdl && cleanNorm.length >= 4) {
+          outList.push({ normHead: cleanNorm.slice(0, 90), normTail: cleanNorm.slice(-70), model: mdl });
+        }
+        if (isTopLevel && cleanNorm.length >= 4) {
+          topTurnCounter++;
+          if (mdl) topTurnMap[topTurnCounter] = mdl;
+        }
+      }
+      if (Array.isArray(msg.threads)) {
+        msg.threads.forEach(function (th) {
+          if (th && Array.isArray(th.messages)) {
+            collectAssistantModelsFromMessages(th.messages, outList, topTurnMap, false);
+          }
+        });
+      }
+    });
+  }
+
+  function refreshIdbModelsForCurrentChat(force) {
+    var ck = getCanonicalKey();
+    var bareId = extractBareChatId();
+    if (!bareId || !window.indexedDB) return;
+    var now = Date.now();
+    if (!force && idbModelCache.chatKey === ck && (idbModelCache.inFlight || (now - idbModelCache.fetchedAt) < 1800)) {
+      return;
+    }
+    idbModelCache.chatKey = ck;
+    idbModelCache.inFlight = true;
+    try {
+      var req = window.indexedDB.open('keyval-store');
+      req.onerror = function () { idbModelCache.inFlight = false; };
+      req.onsuccess = function (e) {
+        try {
+          var db = e.target.result;
+          if (!db.objectStoreNames.contains('keyval')) { idbModelCache.inFlight = false; return; }
+          var tx = db.transaction('keyval', 'readonly');
+          var st = tx.objectStore('keyval');
+          var rChat = st.get('CHAT_' + bareId);
+          rChat.onsuccess = function () {
+            idbModelCache.inFlight = false;
+            idbModelCache.fetchedAt = Date.now();
+            var chatObj = rChat.result;
+            if (!chatObj || typeof chatObj !== 'object') return;
+            var entries = [];
+            var byTurn = {};
+            collectAssistantModelsFromMessages(chatObj.messages, entries, byTurn, true);
+            var changed = entries.length !== idbModelCache.assistantEntries.length ||
+              Object.keys(byTurn).length !== Object.keys(idbModelCache.byTurnIndex).length;
+            if (!changed && entries.length) {
+              for (var i = 0; i < entries.length; i++) {
+                if (!idbModelCache.assistantEntries[i] || idbModelCache.assistantEntries[i].model !== entries[i].model) {
+                  changed = true;
+                  break;
+                }
+              }
+            }
+            idbModelCache.assistantEntries = entries;
+            idbModelCache.byTurnIndex = byTurn;
+            if (changed && moduleEnabled) {
+              setTimeout(render, 20);
+            }
+          };
+          rChat.onerror = function () { idbModelCache.inFlight = false; };
+        } catch (err) { idbModelCache.inFlight = false; }
+      };
+    } catch (err2) { idbModelCache.inFlight = false; }
+  }
+
+  function lookupGroundTruthModelFromIDB(blockEl, turnIdx, isPaged) {
+    var ck = getCanonicalKey();
+    if (idbModelCache.chatKey !== ck || !idbModelCache.assistantEntries.length) return '';
+    var blockText = normSnippet(Core ? Core.getCleanText(blockEl) : (blockEl.textContent || ''));
+    if (blockText.length >= 12) {
+      var head = blockText.slice(0, 72);
+      var tail = blockText.slice(-56);
+      for (var i = 0; i < idbModelCache.assistantEntries.length; i++) {
+        var ent = idbModelCache.assistantEntries[i];
+        if (!ent.model) continue;
+        if (ent.normHead && head.length >= 16 && (ent.normHead.indexOf(head.slice(0, 48)) !== -1 || blockText.indexOf(ent.normHead.slice(0, 48)) !== -1)) {
+          return ent.model;
+        }
+        if (ent.normTail && tail.length >= 20 && blockText.indexOf(ent.normTail.slice(-36)) !== -1) {
+          return ent.model;
+        }
+      }
+    }
+    if (!isPaged && idbModelCache.byTurnIndex[turnIdx]) {
+      return idbModelCache.byTurnIndex[turnIdx];
+    }
+    return '';
+  }
+
+  /* Detect user sending a prompt or clicking Regenerate so new replies stamp immediately */
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (!btn || btn.closest('[data-tm-ui="1"]')) return;
+    var did = (btn.getAttribute('data-element-id') || '').toLowerCase();
+    var txt = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '') + ' ' + (btn.textContent || '')).toLowerCase();
+    if (did.indexOf('send') !== -1 || did.indexOf('regenerate') !== -1 || /\b(?:send|regenerate|retry|save & submit)\b/.test(txt)) {
+      lastSendActionAt = Date.now();
+      setTimeout(function () { refreshIdbModelsForCurrentChat(true); }, 1500);
+    }
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      var t = e.target;
+      if (t && (t.tagName === 'TEXTAREA' || t.isContentEditable) && !t.closest('[data-tm-ui="1"]')) {
+        lastSendActionAt = Date.now();
+        setTimeout(function () { refreshIdbModelsForCurrentChat(true); }, 1500);
+      }
+    }
+  }, true);
 
   function getCanonicalKey() {
     return Core ? Core.getChatKey() : ((window.location.hash || '').replace(/^#/, '') || window.location.pathname || 'default-chat').slice(0, 120);
@@ -356,24 +532,50 @@
     var selectedNow = getSelectedModelNow();
     var streamingNow = !!(Core && Core.isAIStreaming());
 
+    /* Pull TypingMind's exact saved msg.model per message/branch from IndexedDB */
+    var prevCount = lastBlockCountForChat[ck];
+    var newBlockJustAppeared = (typeof prevCount === 'number' && blocks.length > prevCount);
+    lastBlockCountForChat[ck] = blocks.length;
+    refreshIdbModelsForCurrentChat(newBlockJustAppeared || streamingNow);
+
     blocks.forEach(function (blockEl, idx) {
       var turnIdx = idx + 1;
       var pInfo = readPageInfo(blockEl);
       var saved = getSavedModel(turnIdx, pInfo.page);
       var slotId = ck + '#' + turnIdx + ':' + pInfo.page;
+      var cleanLen = (Core ? Core.getCleanText(blockEl) : (blockEl.textContent || '')).length;
 
-      /* Strict anti-mislabeling: auto-stamp ONLY when TypingMind is genuinely streaming THIS reply right now
-         (or finished streaming this exact slot within the last 4 seconds). NEVER guesses on chat load or page flip! */
-      var isActivelyStreamingLatest = streamingNow && (idx === blocks.length - 1);
+      /* Detect active growth on the latest reply (even if Stop button wasn't caught between debounce ticks) */
+      var isLatest = (idx === blocks.length - 1);
+      var latestGrowing = false;
+      if (isLatest) {
+        if (slotId === lastLatestBlockKey && cleanLen > lastLatestBlockLen + 4) {
+          latestGrowing = true;
+        }
+        lastLatestBlockKey = slotId;
+        lastLatestBlockLen = cleanLen;
+      }
+
+      /* 1. Ground-truth from TypingMind's own IndexedDB CHAT_<id> record (never overrides manual Set/Override!) */
+      if (!saved) {
+        var idbModel = lookupGroundTruthModelFromIDB(blockEl, turnIdx, pInfo.isPaged);
+        if (idbModel && looksLikeModel(idbModel)) {
+          setSavedModel(turnIdx, pInfo.page, idbModel, false);
+          saved = idbModel;
+        }
+      }
+
+      /* 2. Instant live stamping ONLY for actively streaming / freshly generated latest reply */
+      var isActivelyStreamingLatest = isLatest && (streamingNow || latestGrowing || newBlockJustAppeared);
       if (isActivelyStreamingLatest) {
         streamingSlotId = slotId;
         streamingSlotSeenAt = Date.now();
       }
-      var wasJustStreamed = (slotId === streamingSlotId) && ((Date.now() - streamingSlotSeenAt) < 4000);
+      var wasJustStreamed = (slotId === streamingSlotId) && ((Date.now() - streamingSlotSeenAt) < 6000);
+      var justSentRecent = isLatest && ((Date.now() - lastSendActionAt) < 25000);
 
-      if (!saved && selectedNow && (isActivelyStreamingLatest || wasJustStreamed)) {
-        var cleanLen = (Core ? Core.getCleanText(blockEl) : (blockEl.textContent || '')).length;
-        if (cleanLen > 8) {
+      if (!saved && selectedNow && (isActivelyStreamingLatest || wasJustStreamed || justSentRecent)) {
+        if (cleanLen > 4) {
           setSavedModel(turnIdx, pInfo.page, selectedNow, false);
           saved = selectedNow;
         }
@@ -495,6 +697,10 @@
           activePickerId = '';
           streamingSlotId = '';
           streamingSlotSeenAt = 0;
+          lastLatestBlockKey = '';
+          lastLatestBlockLen = 0;
+          idbModelCache = { chatKey: '', fetchedAt: 0, inFlight: false, assistantEntries: [], byTurnIndex: {} };
+          refreshIdbModelsForCurrentChat(true);
           setTimeout(render, 150);
         });
       }
