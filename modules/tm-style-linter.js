@@ -365,6 +365,7 @@
     detectedSystemTitle: '',
     detectedGuidelineDocName: '',
     detectedGuidelineSource: 'none', // 'agent' | 'manual' | 'none'
+    savedSystemAgentKey: '',
     lastStorageDiagnostic: null,
     savedGuidelinesLibrary: [],
     idbLoadedReady: false
@@ -1290,6 +1291,19 @@
     var allLargeDocs = [];
     var chatMetaList = [];
     var activeChatObj = null;
+    var pendingBlobReads = [];
+    var diagNonChatKeyval = {};
+    var diagLocalStorage = {};
+    var diagOtherDbs = {};
+
+    function describeShapeQuick(v) {
+      if (v === null || v === undefined) return String(v);
+      if (typeof v === 'string') return 'str(' + v.length + ')';
+      if (typeof Blob !== 'undefined' && v instanceof Blob) return 'Blob(' + v.size + ', ' + (v.type || 'bin') + ')';
+      if (Array.isArray(v)) return 'Array(' + v.length + ')';
+      if (typeof v === 'object') return 'Obj(' + Object.keys(v).slice(0, 8).join(',') + ')';
+      return typeof v;
+    }
 
     function registerFolderObj(f) {
       if (!f || typeof f !== 'object') return;
@@ -1299,14 +1313,89 @@
     }
 
     function registerAgentObj(ag) {
-      if (!ag || typeof ag !== 'object') return;
-      if (ag.id) agentsById[ag.id] = ag;
+      if (!ag || typeof ag !== 'object' || Array.isArray(ag)) return;
       var nm = (ag.title || ag.name || '').trim();
-      if (nm) agentsByName[nm.toLowerCase()] = ag;
+      var hasRichPrompt = !!(ag.instruction || ag.systemInstruction || ag.systemPrompt || ag.prompt || ag.documents || ag.knowledge || ag.files || ag.trainingData || ag.model);
+      if (ag.id) {
+        var prev = agentsById[ag.id];
+        if (!prev || hasRichPrompt || Object.keys(ag).length > Object.keys(prev).length) {
+          agentsById[ag.id] = prev ? Object.assign({}, prev, ag) : ag;
+        }
+      }
+      if (nm) {
+        var lowNm = nm.toLowerCase();
+        var prevN = agentsByName[lowNm];
+        if (!prevN || hasRichPrompt || Object.keys(ag).length > Object.keys(prevN).length) {
+          agentsByName[lowNm] = prevN ? Object.assign({}, prevN, ag) : ag;
+        }
+      }
+    }
+
+    function registerAgentContainer(val, depth) {
+      if (!val || (depth || 0) > 3) return;
+      if (Array.isArray(val)) {
+        val.forEach(function (item) { registerAgentContainer(item, (depth || 0) + 1); });
+        return;
+      }
+      if (typeof val !== 'object') return;
+      if (val.id || val.title || val.name || val.instruction || val.systemInstruction) {
+        registerAgentObj(val);
+      }
+      var nestedKeys = Object.keys(val);
+      if (nestedKeys.length <= 200) {
+        nestedKeys.forEach(function (nk) {
+          var sub = val[nk];
+          if (sub && typeof sub === 'object' && (Array.isArray(sub) || sub.id || sub.title || sub.name || sub.instruction)) {
+            registerAgentContainer(sub, (depth || 0) + 1);
+          }
+        });
+      }
     }
 
     function registerDocObj(docItem, fallbackKey) {
       if (!docItem) return;
+      /* Decode Blob / File attachments (e.g. TypingMind's typingmind-documents / TM_TrainingData) asynchronously! */
+      if (typeof Blob !== 'undefined' && docItem instanceof Blob) {
+        if (docItem.size > 40 && docItem.size < 2500000 && (!docItem.type || /text|json|markdown|plain|octet-stream/i.test(docItem.type))) {
+          var blobName = (docItem.name || fallbackKey || 'Document').trim();
+          pendingBlobReads.push(new Promise(function (resolve) {
+            if (typeof docItem.text === 'function') {
+              docItem.text().then(function (txt) {
+                if (txt && txt.length > 60) registerDocObj({ id: fallbackKey, name: blobName, content: txt }, fallbackKey);
+                resolve();
+              }).catch(function () { resolve(); });
+            } else {
+              try {
+                var fr = new FileReader();
+                fr.onload = function () {
+                  var txt = String(fr.result || '');
+                  if (txt.length > 60) registerDocObj({ id: fallbackKey, name: blobName, content: txt }, fallbackKey);
+                  resolve();
+                };
+                fr.onerror = function () { resolve(); };
+                fr.readAsText(docItem);
+              } catch (e) { resolve(); }
+            }
+          }));
+        }
+        return;
+      }
+      if (typeof docItem === 'object') {
+        var nestedBlob = docItem.blob || docItem.file || docItem.data;
+        if (typeof Blob !== 'undefined' && nestedBlob instanceof Blob) {
+          var bNm = docItem.fileName || docItem.name || docItem.title || nestedBlob.name || fallbackKey || 'Document';
+          var bId = docItem.id || docItem.docId || docItem.fileId || fallbackKey;
+          pendingBlobReads.push(new Promise(function (resolve) {
+            if (typeof nestedBlob.text === 'function') {
+              nestedBlob.text().then(function (txt) {
+                if (txt && txt.length > 60) registerDocObj({ id: bId, name: bNm, content: txt }, bId);
+                resolve();
+              }).catch(function () { resolve(); });
+            } else { resolve(); }
+          }));
+          return;
+        }
+      }
       var extracted = extractDocTextFromRecord(docItem);
       if (!extracted) return;
       var id = (typeof docItem === 'object' ? (docItem.id || docItem.docId || docItem.fileId || docItem.key) : '') || fallbackKey;
@@ -1324,18 +1413,20 @@
     try {
       for (var lk = 0; lk < localStorage.length; lk++) {
         var lKey = localStorage.key(lk) || '';
-        if (lKey.indexOf('tm_style_') === 0) continue;
+        if (lKey.indexOf('tm_style_') === 0 || lKey.indexOf('tm_pml_') === 0 || lKey.indexOf('tm_branch_') === 0) continue;
         var lRaw = localStorage.getItem(lKey);
         if (!lRaw || (lRaw[0] !== '{' && lRaw[0] !== '[')) continue;
         try {
           var parsed = JSON.parse(lRaw);
+          if (/character|agent|document|knowledge|training|file|persona/i.test(lKey)) {
+            diagLocalStorage[lKey] = describeShapeQuick(parsed);
+          }
           if (/folder/i.test(lKey)) {
             if (Array.isArray(parsed)) parsed.forEach(registerFolderObj);
             else if (typeof parsed === 'object') Object.keys(parsed).forEach(function (k) { registerFolderObj(parsed[k]); });
           }
-          if (/character|agent/i.test(lKey)) {
-            if (Array.isArray(parsed)) parsed.forEach(registerAgentObj);
-            else if (typeof parsed === 'object') Object.keys(parsed).forEach(function (k) { registerAgentObj(parsed[k]); });
+          if (/character|agent|persona/i.test(lKey)) {
+            registerAgentContainer(parsed, 0);
           }
           if (/chatlist/i.test(lKey) && Array.isArray(parsed)) {
             parsed.forEach(function (cm) { if (cm && cm.id) chatMetaList.push(cm); });
@@ -1369,6 +1460,7 @@
               var rFolders = st.get('TM_useFolders');
               var rChatList = st.get('TM_useChatList');
               var rChars = st.get('TM_useCharacters');
+              var rUserChars = st.get('TM_useUserCharacters');
               var rAgents = st.get('TM_useAgents');
               var rAllKeys = st.getAllKeys();
 
@@ -1377,15 +1469,21 @@
                 var urlText = (window.location.hash || '') + ' ' + (window.location.pathname || '') + ' ' + (window.location.search || '');
                 allKs.forEach(function (k) {
                   var ks = String(k || '');
-                  if (ks.indexOf('CHARACTER_') === 0) {
-                    var gCh = st.get(k);
-                    gCh.onsuccess = function () { if (gCh.result) registerAgentObj(gCh.result); };
-                  } else if (ks.indexOf('DOCUMENT_') === 0 || ks.indexOf('FILE_') === 0 || ks === 'TM_useTrainingData' || ks === 'TM_useDocuments') {
-                    var gDoc = st.get(k);
-                    gDoc.onsuccess = function () {
-                      var dv = gDoc.result;
-                      if (Array.isArray(dv)) dv.forEach(function (di) { registerDocObj(di, ks); });
-                      else if (dv) registerDocObj(dv, ks);
+                  if (ks.indexOf('CHAT_') !== 0 && ks.indexOf('SYNC_') !== 0) {
+                    var gMeta = st.get(k);
+                    gMeta.onsuccess = function () {
+                      var mv = gMeta.result;
+                      if (Object.keys(diagNonChatKeyval).length < 40) {
+                        diagNonChatKeyval[ks] = describeShapeQuick(mv);
+                      }
+                      if (ks.indexOf('CHARACTER_') === 0 || /character|agent/i.test(ks)) {
+                        registerAgentContainer(mv, 0);
+                      } else if (ks.indexOf('DOCUMENT_') === 0 || ks.indexOf('FILE_') === 0 || ks.indexOf('KB_') === 0 || /document|training|knowledge|file/i.test(ks)) {
+                        if (Array.isArray(mv)) mv.forEach(function (di) { registerDocObj(di, ks); });
+                        else if (mv) registerDocObj(mv, ks);
+                      } else if (ks.indexOf('TM_') === 0 && mv && typeof mv === 'object') {
+                        registerAgentContainer(mv, 0);
+                      }
                     };
                   } else if (ks.indexOf('CHAT_') === 0) {
                     var bare = ks.slice(5);
@@ -1403,16 +1501,9 @@
                 if (Array.isArray(v)) v.forEach(registerFolderObj);
                 else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { registerFolderObj(v[k]); });
               };
-              rChars.onsuccess = function () {
-                var v = rChars.result;
-                if (Array.isArray(v)) v.forEach(registerAgentObj);
-                else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { registerAgentObj(v[k]); });
-              };
-              rAgents.onsuccess = function () {
-                var v = rAgents.result;
-                if (Array.isArray(v)) v.forEach(registerAgentObj);
-                else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { registerAgentObj(v[k]); });
-              };
+              rChars.onsuccess = function () { if (rChars.result) registerAgentContainer(rChars.result, 0); };
+              rUserChars.onsuccess = function () { if (rUserChars.result) registerAgentContainer(rUserChars.result, 0); };
+              rAgents.onsuccess = function () { if (rAgents.result) registerAgentContainer(rAgents.result, 0); };
               rChatList.onsuccess = function () {
                 var list = Array.isArray(rChatList.result) ? rChatList.result : [];
                 list.forEach(function (cm) { if (cm && cm.id) chatMetaList.push(cm); });
@@ -1431,6 +1522,7 @@
                 }
               };
             } else {
+              diagOtherDbs[dbName] = {};
               storeNames.forEach(function (sName) {
                 var st2 = tx.objectStore(sName);
                 var kReq = st2.getAllKeys();
@@ -1438,13 +1530,20 @@
                 vReq.onsuccess = function () {
                   var keys = kReq.result || [];
                   var vals = vReq.result || [];
+                  diagOtherDbs[dbName][sName] = {
+                    count: vals.length,
+                    sample: keys.slice(0, 6).map(function (sk, si) { return String(sk).slice(0, 48) + ': ' + describeShapeQuick(vals[si]); })
+                  };
                   for (var i = 0; i < vals.length; i++) {
                     var k = String(keys[i] || '');
                     var v = vals[i];
                     if (!v) continue;
-                    if (Array.isArray(v)) v.forEach(function (docItem) { registerDocObj(docItem, k); });
-                    else if (typeof v === 'object' && !v.messages) registerDocObj(v, k);
-                    else if (typeof v === 'string' && v.length > 400) registerDocObj({ id: k, name: k, content: v }, k);
+                    if (typeof Blob !== 'undefined' && v instanceof Blob) registerDocObj(v, k);
+                    else if (Array.isArray(v)) v.forEach(function (docItem) { registerDocObj(docItem, k); });
+                    else if (typeof v === 'object' && !v.messages) {
+                      registerDocObj(v, k);
+                      if (/character|agent/i.test(k) || v.instruction || v.systemInstruction) registerAgentContainer(v, 0);
+                    } else if (typeof v === 'string' && v.length > 400) registerDocObj({ id: k, name: k, content: v }, k);
                   }
                 };
               });
@@ -1464,7 +1563,14 @@
     function runDbSequence(dbList) {
       var idx = 0;
       function next() {
-        if (idx >= dbList.length) { finalizeInspection(); return; }
+        if (idx >= dbList.length) {
+          if (pendingBlobReads.length > 0 && typeof Promise !== 'undefined') {
+            Promise.all(pendingBlobReads).then(finalizeInspection).catch(finalizeInspection);
+          } else {
+            finalizeInspection();
+          }
+          return;
+        }
         var name = dbList[idx++];
         if (isOwnExtensionDocDb(name)) { next(); return; }
         scanDatabase(name, next);
@@ -1586,7 +1692,11 @@
       result.storageDiagnostic = {
         agentName: result.agentName || visibleAgentName || '(not matched)',
         activeChatId: result.activeChatId || '(unknown)',
+        totalFullAgentsIndexed: Object.keys(agentsById).length,
         agentFieldShapes: agentFieldShapes,
+        nonChatKeyvalKeys: diagNonChatKeyval,
+        localStorageAgentKeys: diagLocalStorage,
+        otherDbSummaries: diagOtherDbs,
         localIndexedDocsFound: allLargeDocs.map(function (d) {
           return { id: String(d.id || '').slice(0, 48), name: d.name, chars: (d.text || '').length };
         }).slice(0, 30)
@@ -1628,11 +1738,43 @@
     loadLargeDocsFromIDB(function () {
       /* ALWAYS inspect the active Agent in TypingMind FIRST so live System Instructions & attached Knowledge Documents take priority over old manual uploads! */
       inspectTypingMindStore(function (info) {
-        if (info && info.agentName) state.detectedAgentLabel = info.agentName;
-        var effSys = (info && info.systemInstruction) ? info.systemInstruction : (state.savedSystemText || '');
+        var nextAgName = (info && info.agentName) ? info.agentName : '';
+        var nextAgKey = nextAgName.toLowerCase().trim();
+        var prevAgKey = (state.detectedAgentLabel || '').toLowerCase().trim();
+        state.detectedAgentLabel = nextAgName;
+
+        /* Switch per-Agent Manual Override automatically when Agent changes! */
+        if (nextAgKey !== prevAgKey) {
+          var mappedId = (nextAgKey && state.agentToGuidelineMap && state.agentToGuidelineMap[nextAgKey]) || '';
+          var lib = Array.isArray(state.savedGuidelinesLibrary) ? state.savedGuidelinesLibrary : [];
+          var mappedDoc = mappedId ? lib.find(function (g) { return g && g.id === mappedId; }) : null;
+          if (mappedDoc) {
+            state.activeGuidelineId = mappedDoc.id;
+            state.savedGuidelinesText = mappedDoc.content || '';
+            state.detectedGuidelineDocName = mappedDoc.name || '';
+          } else {
+            state.activeGuidelineId = '';
+            state.savedGuidelinesText = '';
+            state.detectedGuidelineDocName = '';
+          }
+        }
+
+        /* Never leak a previous Agent's System Instructions onto a different Agent! */
+        var sameSavedSysAgent = !nextAgKey || !state.savedSystemAgentKey || state.savedSystemAgentKey === nextAgKey;
+        var effSys = (info && info.systemInstruction)
+          ? info.systemInstruction
+          : (sameSavedSysAgent ? (state.savedSystemText || '') : '');
+        if (info && info.systemInstruction) {
+          state.savedSystemText = info.systemInstruction;
+          state.savedSystemAgentKey = nextAgKey;
+        } else if (!sameSavedSysAgent) {
+          state.savedSystemText = '';
+          state.savedSystemAgentKey = nextAgKey;
+        }
+
         var hasAgentGuide = !!(info && info.knowledgeText && info.knowledgeText.trim());
         var effGuide = hasAgentGuide ? info.knowledgeText : (state.savedGuidelinesText || '');
-        state.detectedSystemTitle = extractDocTitleFromText(effSys, (info && info.agentName) ? (info.agentName + ' — System Instructions') : 'System Instructions');
+        state.detectedSystemTitle = extractDocTitleFromText(effSys, nextAgName ? (nextAgName + ' — System Instructions') : 'System Instructions');
         if (hasAgentGuide) {
           state.detectedGuidelineSource = 'agent';
           state.detectedGuidelineDocName = (info.knowledgeDocName || extractDocTitleFromText(effGuide, 'Agent Guidelines Doc'));
@@ -1647,7 +1789,6 @@
           state.detectedGuidelineSource = 'none';
           state.detectedGuidelineDocName = '';
         }
-        if (effSys) state.savedSystemText = effSys;
         callback(effSys, effGuide);
       }, false);
     });
@@ -4395,6 +4536,35 @@ function stripExistingPatchFromPromptText(text) {
         boot();
       }
     }, { debounce: 450, pauseDuringStream: true });
+
+    if (typeof window.TMCore.onChatChange === 'function') {
+      var lastSyncedAgentForChatSwitch = '';
+      window.TMCore.onChatChange('tm-style-linter-agent', function () {
+        /* Wait briefly for TypingMind to render the newly selected chat's Agent header */
+        setTimeout(function () {
+          var prevAg = lastSyncedAgentForChatSwitch || (state.detectedAgentLabel || '').toLowerCase().trim();
+          /* Force fresh store inspection on chat switch so we detect whether the Agent changed */
+          storeCache = { data: null, expiresAt: 0 };
+          inspectTypingMindStore(function (info) {
+            var newAg = ((info && info.agentName) || '').toLowerCase().trim();
+            lastSyncedAgentForChatSwitch = newAg;
+            invalidateScanCache();
+            if (newAg !== prevAg) {
+              /* Agent changed -> refresh System Instructions, Guidelines, Offence Catcher, and open Training Lab! */
+              getEffectiveSystemAndGuidelines(function () {
+                renderAllTargets(true);
+                updateToolbarBadge();
+                broadcastSync('agent_changed', { agentName: (info && info.agentName) || '' });
+              });
+            } else {
+              /* Same Agent -> skip heavy doc rescanning, just refresh the thread offence scan cleanly */
+              renderAllTargets(true);
+              updateToolbarBadge();
+            }
+          }, true);
+        }, 220);
+      });
+    }
   } else {
     var bootPolls = 0;
     var bootPollInterval = setInterval(function () {

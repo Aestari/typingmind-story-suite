@@ -392,6 +392,40 @@
     return looksLikeModel(pretty) ? pretty : '';
   }
 
+  function registerAgentsRecursive(val, targetMap, depth) {
+    if (!val || (depth || 0) > 3) return;
+    if (Array.isArray(val)) {
+      val.forEach(function (it) { registerAgentsRecursive(it, targetMap, (depth || 0) + 1); });
+      return;
+    }
+    if (typeof val !== 'object') return;
+    if (val.id && (val.title || val.name || val.instruction || val.model || val.assignedModel)) {
+      var prev = targetMap[val.id];
+      targetMap[val.id] = prev ? Object.assign({}, prev, val) : val;
+    }
+    var ks = Object.keys(val);
+    if (ks.length <= 200) {
+      ks.forEach(function (k) {
+        var sub = val[k];
+        if (sub && typeof sub === 'object' && (Array.isArray(sub) || sub.id || sub.title || sub.name)) {
+          registerAgentsRecursive(sub, targetMap, (depth || 0) + 1);
+        }
+      });
+    }
+  }
+
+  function loadLocalStorageAgentsInto(targetMap) {
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i) || '';
+        if (k.indexOf('tm_') === 0 || !/character|agent|persona/i.test(k)) continue;
+        var raw = localStorage.getItem(k);
+        if (!raw || (raw[0] !== '[' && raw[0] !== '{')) continue;
+        try { registerAgentsRecursive(JSON.parse(raw), targetMap, 0); } catch (e1) {}
+      }
+    } catch (e2) {}
+  }
+
   function resolveAgentForChat(chatObj, agentsById) {
     if (!chatObj || typeof chatObj !== 'object') return null;
     var embedded = (chatObj.character && typeof chatObj.character === 'object') ? chatObj.character : null;
@@ -489,18 +523,20 @@
           var st = tx.objectStore('keyval');
           var rChat = st.get('CHAT_' + bareId);
           var rChars = st.get('TM_useCharacters');
+          var rUserChars = st.get('TM_useUserCharacters');
           var rModels = st.get('TM_useCustomModels');
           var rKeys = st.getAllKeys();
           var charObjById = {};
+          loadLocalStorageAgentsInto(charObjById);
 
           rKeys.onsuccess = function () {
             var ks = rKeys.result || [];
             ks.forEach(function (k) {
               var s = String(k || '');
-              if (s.indexOf('CHARACTER_') === 0) {
+              if (s.indexOf('CHARACTER_') === 0 || /character|agent/i.test(s)) {
                 var rc = st.get(k);
                 rc.onsuccess = function () {
-                  if (rc.result && rc.result.id) charObjById[rc.result.id] = rc.result;
+                  if (rc.result) registerAgentsRecursive(rc.result, charObjById, 0);
                 };
               }
             });
@@ -510,10 +546,8 @@
             idbModelCache.inFlight = false;
             idbModelCache.fetchedAt = Date.now();
             if (rModels.result) registerCatalogModels(rModels.result);
-            if (rChars.result) {
-              var chArr = Array.isArray(rChars.result) ? rChars.result : Object.values(rChars.result || {});
-              chArr.forEach(function (c) { if (c && c.id) charObjById[c.id] = c; });
-            }
+            if (rChars.result) registerAgentsRecursive(rChars.result, charObjById, 0);
+            if (rUserChars.result) registerAgentsRecursive(rUserChars.result, charObjById, 0);
             var chatObj = rChat.result;
             if (!chatObj || typeof chatObj !== 'object') return;
 
@@ -1205,6 +1239,7 @@
           var keys = kReq.result || [];
           var vals = vReq.result || [];
           var agentsById = {};
+          loadLocalStorageAgentsInto(agentsById);
           var chats = [];
 
           for (var i = 0; i < keys.length; i++) {
@@ -1212,11 +1247,8 @@
             var v = vals[i];
             if (!v) continue;
             if (k === 'TM_useCustomModels') registerCatalogModels(v);
-            else if (k === 'TM_useCharacters' || k === 'TM_useAgents') {
-              var arr = Array.isArray(v) ? v : (typeof v === 'object' ? Object.values(v) : []);
-              arr.forEach(function (c) { if (c && c.id) agentsById[c.id] = c; });
-            } else if (k.indexOf('CHARACTER_') === 0 && typeof v === 'object' && v.id) {
-              agentsById[v.id] = v;
+            else if (k.indexOf('CHARACTER_') === 0 || k === 'TM_useCharacters' || k === 'TM_useUserCharacters' || k === 'TM_useAgents' || /character|agent/i.test(k)) {
+              registerAgentsRecursive(v, agentsById, 0);
             } else if (k.indexOf('CHAT_') === 0 && typeof v === 'object' && !v.deletedAt) {
               chats.push({ key: k, bareId: k.slice(5), chat: v });
             }

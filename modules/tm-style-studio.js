@@ -2439,6 +2439,14 @@
       if (e.key === 'Escape' && labState.isOpen) closeLab();
     });
 
+    if (typeof engine.onSync === 'function') {
+      engine.onSync(function () {
+        if (labState.isOpen) renderLabModal();
+        if (labPopoutWin && !labPopoutWin.closed) renderLabIntoWindow();
+        if (docInspectorWin && !docInspectorWin.closed) renderInteractiveDocInspector();
+      });
+    }
+
     window.TMTrainingLab = {
       open: openLab,
       close: closeLab,
