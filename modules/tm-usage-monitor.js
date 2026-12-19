@@ -49,6 +49,7 @@
     /* Optional OpenRouter live balance sync */
     orApiKey: '',
     orSyncEnabled: false,
+    mergeOrModels: true,
     mutedUntil: 0,
     softConfirmBypassUntil: 0
   };
@@ -115,30 +116,63 @@
   var moduleEnabled = Core ? Core.isEnabled('usageMonitor') : true;
   var activeDashboardTab = 'overview'; // 'overview' | 'threads' | 'log' | 'settings'
   var activeRange = '30d'; // '15m' | '24h' | '7d' | '30d' | 'all'
-  var activeChartGranularity = 'daily'; // 'daily' | 'monthly'
+  var activeChartGranularity = 'daily'; // 'daily' | 'weekly' | 'monthly' | 'yearly' | 'alltime'
   var activeChartGroup = 'provider'; // 'provider' | 'model'
+  var selectedChartYear = new Date().getFullYear();
   var selectedChartBucketKey = '';
   var breakdownMode = 'providers'; // 'providers' | 'models'
   var MODEL_PALETTE = ['#3b82f6', '#f43f5e', '#10b981', '#f59e0b', '#a855f7', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1'];
 
-  function shortModelLabel(modelName) {
-    var m = String(modelName || 'Unknown').trim();
-    if (/^openrouter\//i.test(m)) {
-      var parts = m.split('/');
-      return 'OR: ' + parts[parts.length - 1];
-    }
-    if (m.indexOf('/') !== -1) {
-      var segs = m.split('/');
-      return 'OR: ' + segs[segs.length - 1];
-    }
-    return m;
+  function canonicalizeModelName(rawName, mergeOr, providerHint) {
+    var raw = String(rawName || 'Unknown').trim();
+    if (!raw || raw.toLowerCase() === 'unknown') return 'Unknown';
+    var isOr = /^openrouter\//i.test(raw) || raw.indexOf('/') !== -1 || /^[a-z0-9._-]+:\s+/i.test(raw) || String(providerHint || '').toLowerCase().indexOf('openrouter') !== -1;
+
+    var s = raw
+      .replace(/^openrouter\//i, '')
+      .replace(/^[a-z0-9._-]+\//i, '')
+      .replace(/^[a-z0-9._-]+:\s+/i, '');
+
+    var hasThinking = /:thinking\b|-thinking\b/i.test(s);
+    s = s
+      .replace(/:(?:free|nitro|exacto|floor|beta|extended|thinking)\b/ig, '')
+      .replace(/-\d{8}$/, '')
+      .replace(/-latest$/i, '')
+      .replace(/(\d)-(\d)/g, '$1.$2')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    var wordMap = {
+      claude: 'Claude', sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku',
+      gemini: 'Gemini', pro: 'Pro', flash: 'Flash', lite: 'Lite', ultra: 'Ultra',
+      gpt: 'GPT', mini: 'Mini', nano: 'Nano', preview: 'Preview', exp: 'Exp',
+      deepseek: 'DeepSeek', r1: 'R1', v3: 'V3', chat: 'Chat', reasoner: 'Reasoner',
+      grok: 'Grok', kimi: 'Kimi', glm: 'GLM', llama: 'Llama', mistral: 'Mistral',
+      mixtral: 'Mixtral', qwen: 'Qwen', thinking: 'Thinking'
+    };
+    s = s.split(' ').map(function (w) {
+      var lw = w.toLowerCase();
+      if (wordMap[lw]) return wordMap[lw];
+      if (/^o\d/.test(lw) || /^k\d/.test(lw)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    }).join(' ');
+
+    if (hasThinking && !/\bThinking\b/i.test(s)) s += ' (Thinking)';
+    if (!mergeOr && isOr) return s + ' · OR';
+    return s || raw;
+  }
+
+  function getEventModelKey(ev) {
+    var mergeOr = cfg.mergeOrModels !== false;
+    return canonicalizeModelName(ev && ev.model, mergeOr, ev && ev.provider);
   }
 
   function buildModelColorMap() {
     var totals = {};
     events.forEach(function (ev) {
       if (!ev) return;
-      var mk = ev.model || 'Unknown';
+      var mk = getEventModelKey(ev);
       totals[mk] = (totals[mk] || 0) + (ev.usd || 0);
     });
     var sorted = Object.keys(totals).sort(function (a, b) { return totals[b] - totals[a]; });
@@ -147,6 +181,33 @@
       map[mk] = MODEL_PALETTE[idx % MODEL_PALETTE.length];
     });
     return map;
+  }
+
+  function getWeekStartDate(ts) {
+    var d = new Date(ts || Date.now());
+    var day = d.getDay(); // 0=Sun..6=Sat
+    var diffToMon = (day === 0 ? -6 : 1 - day);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + diffToMon);
+  }
+
+  function getEventYearsInfo() {
+    var yearSet = {};
+    var minTs = Infinity;
+    var maxTs = 0;
+    events.forEach(function (ev) {
+      if (!ev || !ev.ts) return;
+      if (ev.ts < minTs) minTs = ev.ts;
+      if (ev.ts > maxTs) maxTs = ev.ts;
+      yearSet[new Date(ev.ts).getFullYear()] = true;
+    });
+    var curYear = new Date().getFullYear();
+    yearSet[curYear] = true;
+    var years = Object.keys(yearSet).map(function (y) { return parseInt(y, 10); }).sort(function (a, b) { return b - a; });
+    var spanDays = (minTs < Infinity && maxTs > minTs) ? ((maxTs - minTs) / 86400000) : 0;
+    return {
+      years: years,
+      hasOverOneYear: years.length > 1 || spanDays > 365
+    };
   }
   var lastRegenClickAt = 0;
   var idbSyncInFlight = false;
@@ -806,11 +867,13 @@
       pr.count++;
       if ((ev.ts || 0) > pr.lastTs) pr.lastTs = ev.ts || 0;
 
-      var mk = ev.model || 'Unknown';
+      var mk = getEventModelKey(ev);
       if (!out.byModel[mk]) {
         out.byModel[mk] = {
           model: mk,
           providerKey: pKey,
+          hasDirect: false,
+          hasOr: false,
           color: (PROVIDER_META[pKey] || PROVIDER_META.other).color,
           usd: 0,
           tokens: 0,
@@ -823,6 +886,8 @@
         };
       }
       var mr = out.byModel[mk];
+      if (pKey === 'openrouter') mr.hasOr = true;
+      else mr.hasDirect = true;
       mr.usd += ev.usd || 0;
       mr.tokens += ev.totalTokens || 0;
       mr.inputTokens += ev.inputTokens || 0;
@@ -859,51 +924,78 @@
     return out;
   }
 
-  function computeChartBuckets(granularity, groupMode, modelColorMap) {
+  function computeChartBuckets(granularity, groupMode, modelColorMap, yearInfo) {
     var now = new Date();
     var buckets = [];
     var byKey = {};
     var monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var curYear = now.getFullYear();
+    var curMonth = now.getMonth();
 
-    if (granularity === 'monthly') {
-      for (var mi = 11; mi >= 0; mi--) {
-        var md = new Date(now.getFullYear(), now.getMonth() - mi, 1);
-        var mk = md.getFullYear() + '-' + String(md.getMonth() + 1).padStart(2, '0');
-        var isCur = (mi === 0);
-        var bObj = {
-          key: mk,
-          shortLabel: isCur ? (monthShort[md.getMonth()] + '*') : String(md.getMonth() + 1).padStart(2, '0'),
-          fullLabel: monthShort[md.getMonth()] + ' ' + md.getFullYear() + (isCur ? ' (in progress)' : ''),
-          isCurrent: isCur,
-          totalUsd: 0,
-          count: 0,
-          tokens: 0,
-          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 },
-          byModel: {},
-          segments: {}
-        };
-        buckets.push(bObj);
-        byKey[mk] = bObj;
+    function makeBucket(key, shortLabel, fullLabel, isCurrent) {
+      var obj = {
+        key: key,
+        shortLabel: shortLabel,
+        fullLabel: fullLabel,
+        isCurrent: !!isCurrent,
+        totalUsd: 0,
+        count: 0,
+        tokens: 0,
+        byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 },
+        byModel: {},
+        segments: {}
+      };
+      buckets.push(obj);
+      byKey[key] = obj;
+    }
+
+    if (granularity === 'weekly') {
+      var thisMon = getWeekStartDate(now.getTime());
+      for (var wi = 11; wi >= 0; wi--) {
+        var ws = new Date(thisMon.getFullYear(), thisMon.getMonth(), thisMon.getDate() - wi * 7);
+        var we = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + 6);
+        var wk = formatDateYmd(ws.getTime());
+        var isCurW = (wi === 0);
+        var wShort = isCurW ? 'This Wk*' : (monthShort[ws.getMonth()] + ' ' + ws.getDate());
+        var wFull = monthShort[ws.getMonth()] + ' ' + ws.getDate() + ' – ' + monthShort[we.getMonth()] + ' ' + we.getDate() + ', ' + we.getFullYear() + (isCurW ? ' (This week)' : '');
+        makeBucket(wk, wShort, wFull, isCurW);
       }
+    } else if (granularity === 'monthly') {
+      for (var mi = 11; mi >= 0; mi--) {
+        var md = new Date(curYear, curMonth - mi, 1);
+        var mk = md.getFullYear() + '-' + String(md.getMonth() + 1).padStart(2, '0');
+        var isCurM = (mi === 0);
+        makeBucket(
+          mk,
+          isCurM ? (monthShort[md.getMonth()] + '*') : String(md.getMonth() + 1).padStart(2, '0'),
+          monthShort[md.getMonth()] + ' ' + md.getFullYear() + (isCurM ? ' (in progress)' : ''),
+          isCurM
+        );
+      }
+    } else if (granularity === 'yearly') {
+      var yr = selectedChartYear || curYear;
+      for (var ym = 0; ym < 12; ym++) {
+        var ymk = yr + '-' + String(ym + 1).padStart(2, '0');
+        var isCurYm = (yr === curYear && ym === curMonth);
+        makeBucket(
+          ymk,
+          monthShort[ym] + (isCurYm ? '*' : ''),
+          monthShort[ym] + ' ' + yr + (isCurYm ? ' (in progress)' : ''),
+          isCurYm
+        );
+      }
+    } else if (granularity === 'alltime') {
+      var yrsAsc = (yearInfo && yearInfo.years ? yearInfo.years.slice() : [curYear]).sort(function (a, b) { return a - b; });
+      yrsAsc.forEach(function (y) {
+        var isCurY = (y === curYear);
+        makeBucket(String(y), String(y) + (isCurY ? '*' : ''), 'Year ' + y + (isCurY ? ' (in progress)' : ''), isCurY);
+      });
     } else {
       for (var di = 13; di >= 0; di--) {
-        var dd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - di);
+        var dd = new Date(curYear, curMonth, now.getDate() - di);
         var dk = formatDateYmd(dd.getTime());
         var isToday = (di === 0);
-        var dObj = {
-          key: dk,
-          shortLabel: isToday ? 'Today*' : String(dd.getDate()).padStart(2, '0'),
-          fullLabel: dk + (isToday ? ' (Today)' : ''),
-          isCurrent: isToday,
-          totalUsd: 0,
-          count: 0,
-          tokens: 0,
-          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 },
-          byModel: {},
-          segments: {}
-        };
-        buckets.push(dObj);
-        byKey[dk] = dObj;
+        makeBucket(dk, isToday ? 'Today*' : String(dd.getDate()).padStart(2, '0'), dk + (isToday ? ' (Today)' : ''), isToday);
       }
     }
 
@@ -911,11 +1003,15 @@
     var modelTotals = {};
     events.forEach(function (ev) {
       if (!ev || !ev.ts) return;
-      var k = granularity === 'monthly' ? formatMonthYm(ev.ts) : formatDateYmd(ev.ts);
+      var k;
+      if (granularity === 'weekly') k = formatDateYmd(getWeekStartDate(ev.ts).getTime());
+      else if (granularity === 'monthly' || granularity === 'yearly') k = formatMonthYm(ev.ts);
+      else if (granularity === 'alltime') k = String(new Date(ev.ts).getFullYear());
+      else k = formatDateYmd(ev.ts);
       var b = byKey[k];
       if (!b) return;
       var pk = classifyEventProvider(ev);
-      var mn = ev.model || 'Unknown';
+      var mn = getEventModelKey(ev);
       var u = ev.usd || 0;
       b.totalUsd += u;
       b.count++;
@@ -937,7 +1033,7 @@
         topSet[m] = true;
         series.push({
           key: m,
-          label: shortModelLabel(m),
+          label: m,
           fullTitle: m,
           color: (modelColorMap && modelColorMap[m]) || MODEL_PALETTE[0]
         });
@@ -977,7 +1073,11 @@
       });
     }
 
-    var capUsd = granularity === 'monthly' ? (cfg.cap30dUsd || 60) : (cfg.cap24hRedUsd || 3.5);
+    var capUsd = cfg.cap24hRedUsd || 3.5;
+    if (granularity === 'weekly') capUsd = cfg.cap7dUsd || 15;
+    else if (granularity === 'monthly' || granularity === 'yearly') capUsd = cfg.cap30dUsd || 60;
+    else if (granularity === 'alltime') capUsd = (cfg.cap30dUsd || 60) * 12;
+
     var maxUsd = capUsd * 1.18;
     var overCapCount = 0;
     buckets.forEach(function (b) {
@@ -1914,25 +2014,46 @@
       addPaceBar('Rolling 30-Day · Monthly Pace', s30d, cfg.cap30dUsd * 0.80, cfg.cap30dUsd);
       midGrid.appendChild(pacePanel);
 
-      /* RIGHT PANEL: Interactive Stacked Bar Chart (By Provider / By Model · 14 Days / 12 Months) */
+      /* RIGHT PANEL: Interactive Stacked Bar Chart (By Provider / By Model · Daily / Weekly / Monthly / Yearly / All Time) */
+      var yearInfo = getEventYearsInfo();
+      if (activeChartGranularity === 'alltime' && !yearInfo.hasOverOneYear) {
+        activeChartGranularity = 'yearly';
+      }
+      if (yearInfo.years.indexOf(selectedChartYear) === -1) {
+        selectedChartYear = yearInfo.years[0] || new Date().getFullYear();
+      }
       var modelColorMap = buildModelColorMap();
       var chartPanel = document.createElement('div');
       chartPanel.className = 'tm-um-panel';
-      var chartData = computeChartBuckets(activeChartGranularity, activeChartGroup, modelColorMap);
+      var chartData = computeChartBuckets(activeChartGranularity, activeChartGroup, modelColorMap, yearInfo);
 
       var chartHead = document.createElement('div');
       chartHead.className = 'tm-um-panel-head';
       var chLeft = document.createElement('div');
       var groupWord = activeChartGroup === 'model' ? 'Model' : 'Provider';
+      var titleBySpan = {
+        daily: 'Daily API Spend by ' + groupWord + ' (14d)',
+        weekly: 'Weekly API Spend by ' + groupWord + ' (12w)',
+        monthly: 'Monthly API Spend by ' + groupWord + ' (12m)',
+        yearly: selectedChartYear + ' API Spend by ' + groupWord + ' (Jan–Dec)',
+        alltime: 'All-Time API Spend by ' + groupWord
+      };
+      var capDescBySpan = {
+        daily: '24h Peak Cap.',
+        weekly: '7-Day Weekly Cap.',
+        monthly: '30-Day Monthly Cap.',
+        yearly: '30-Day Monthly Cap.',
+        alltime: 'Annualized Cap (12× Monthly).'
+      };
       chLeft.innerHTML =
-        '<div class="tm-um-panel-title">' + (activeChartGranularity === 'daily' ? ('Daily API Spend by ' + groupWord + ' (14d)') : ('Monthly API Spend by ' + groupWord + ' (12m)')) + '</div>' +
-        '<div class="tm-um-panel-sub">Click any bar to inspect breakdown. Dashed line = ' + (activeChartGranularity === 'daily' ? '24h Peak Cap.' : '30d Monthly Cap.') + '</div>';
+        '<div class="tm-um-panel-title">' + (titleBySpan[activeChartGranularity] || titleBySpan.daily) + '</div>' +
+        '<div class="tm-um-panel-sub">Click any bar to inspect breakdown. Dashed line = ' + (capDescBySpan[activeChartGranularity] || 'Cap.') + '</div>';
 
       var chControls = document.createElement('div');
       chControls.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
 
       var chGroupWrap = document.createElement('div');
-      chGroupWrap.style.cssText = 'display:flex;gap:4px;';
+      chGroupWrap.style.cssText = 'display:flex;gap:4px;align-items:center;';
       [
         { id: 'provider', label: 'By Provider' },
         { id: 'model', label: 'By Model' }
@@ -1948,12 +2069,33 @@
         chGroupWrap.appendChild(mb);
       });
 
+      if (activeChartGroup === 'model') {
+        var mergeBtn = document.createElement('button');
+        mergeBtn.type = 'button';
+        var isMerged = cfg.mergeOrModels !== false;
+        mergeBtn.className = 'tm-um-mini-btn' + (isMerged ? ' primary' : '');
+        mergeBtn.textContent = isMerged ? '✓ Merge OR' : 'Split OR';
+        mergeBtn.title = 'Merge OpenRouter models with identically named direct models and hide the OR prefix';
+        mergeBtn.onclick = function () {
+          cfg.mergeOrModels = !(cfg.mergeOrModels !== false);
+          saveCfg();
+          renderDashboardModal();
+        };
+        chGroupWrap.appendChild(mergeBtn);
+      }
+
+      var spanBtns = [
+        { id: 'daily', label: 'Daily' },
+        { id: 'weekly', label: 'Weekly' },
+        { id: 'monthly', label: 'Monthly' },
+        { id: 'yearly', label: 'Yearly' }
+      ];
+      if (yearInfo.hasOverOneYear) {
+        spanBtns.push({ id: 'alltime', label: 'All Time' });
+      }
       var chToggle = document.createElement('div');
-      chToggle.style.cssText = 'display:flex;gap:4px;';
-      [
-        { id: 'daily', label: '14 Days' },
-        { id: 'monthly', label: '12 Months' }
-      ].forEach(function (g) {
+      chToggle.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+      spanBtns.forEach(function (g) {
         var gb = document.createElement('button');
         gb.type = 'button';
         gb.className = 'tm-um-mini-btn' + (activeChartGranularity === g.id ? ' primary' : '');
@@ -1970,6 +2112,25 @@
       chartHead.appendChild(chLeft);
       chartHead.appendChild(chControls);
       chartPanel.appendChild(chartHead);
+
+      /* Expandable Year selector pills (future-ready: shows 2026, 2025... automatically when Yearly is active & multiple years exist) */
+      if (activeChartGranularity === 'yearly' && yearInfo.years.length > 1) {
+        var yrBar = document.createElement('div');
+        yrBar.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;';
+        yearInfo.years.forEach(function (y) {
+          var yb = document.createElement('button');
+          yb.type = 'button';
+          yb.className = 'tm-um-mini-btn' + (selectedChartYear === y ? ' primary' : '');
+          yb.textContent = String(y);
+          yb.onclick = function () {
+            selectedChartYear = y;
+            selectedChartBucketKey = '';
+            renderDashboardModal();
+          };
+          yrBar.appendChild(yb);
+        });
+        chartPanel.appendChild(yrBar);
+      }
 
       /* Dynamic Legend (only shows providers or models that actually have usage!) */
       var legend = document.createElement('div');
@@ -2080,10 +2241,10 @@
 
       var capNote = document.createElement('div');
       capNote.style.cssText = 'font-size:11.5px;color:#71717a;';
-      capNote.textContent = chartData.overCapCount + ' of ' + chartData.buckets.length +
-        (activeChartGranularity === 'daily' ? ' days' : ' months') +
-        ' exceeded your ' + fmtMoneyPrimary(chartData.capUsd) +
-        (activeChartGranularity === 'daily' ? '/day' : '/mo') + ' cap. (*Current period in progress.)';
+      var unitMap = { daily: ['days', '/day'], weekly: ['weeks', '/wk'], monthly: ['months', '/mo'], yearly: ['months', '/mo'], alltime: ['years', '/yr'] };
+      var uPair = unitMap[activeChartGranularity] || unitMap.daily;
+      capNote.textContent = chartData.overCapCount + ' of ' + chartData.buckets.length + ' ' + uPair[0] +
+        ' exceeded your ' + fmtMoneyPrimary(chartData.capUsd) + uPair[1] + ' cap. (*Current period in progress.)';
       chartPanel.appendChild(capNote);
 
       midGrid.appendChild(chartPanel);
@@ -2103,7 +2264,7 @@
         '<div class="tm-um-panel-title">' + (breakdownMode === 'providers' ? 'Provider Breakdown &amp; Role in Your Stack' : 'Model Breakdown (' + rangeLabelMap[activeRange] + ')') + '</div>' +
         '<div class="tm-um-panel-sub">Totals for ' + rangeLabelMap[activeRange] + ' · ' + fmtMoneyWithSub(summary.usd) + '</div>';
       var pHeadR = document.createElement('div');
-      pHeadR.style.cssText = 'display:flex;gap:4px;';
+      pHeadR.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
       [
         { id: 'providers', label: 'By Provider' },
         { id: 'models', label: 'By Model' }
@@ -2115,6 +2276,20 @@
         bb.onclick = function () { breakdownMode = bm.id; renderDashboardModal(); };
         pHeadR.appendChild(bb);
       });
+      if (breakdownMode === 'models') {
+        var bMerge = document.createElement('button');
+        bMerge.type = 'button';
+        var bMerged = cfg.mergeOrModels !== false;
+        bMerge.className = 'tm-um-mini-btn' + (bMerged ? ' primary' : '');
+        bMerge.textContent = bMerged ? '✓ Merge OR' : 'Split OR';
+        bMerge.title = 'Merge OpenRouter models with identically named direct models';
+        bMerge.onclick = function () {
+          cfg.mergeOrModels = !(cfg.mergeOrModels !== false);
+          saveCfg();
+          renderDashboardModal();
+        };
+        pHeadR.appendChild(bMerge);
+      }
       pHead.appendChild(pHeadL);
       pHead.appendChild(pHeadR);
       provPanel.appendChild(pHead);
@@ -2136,9 +2311,10 @@
           var sharePct = ((it.usd / totalUsdForShare) * 100);
           var titleStr = breakdownMode === 'providers' ? it.label : it.model;
           var cardColor = breakdownMode === 'providers' ? it.color : (modelColorMap[it.model] || it.color);
+          var routeNote = (breakdownMode === 'models' && it.hasDirect && it.hasOr) ? 'Direct + OpenRouter<br/>' : '';
           var descStr = breakdownMode === 'providers'
             ? (it.role + '<br/>In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache R ' + fmtTokens(it.cacheReadTokens) + ' · W ' + fmtTokens(it.cacheWriteTokens))
-            : ('In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache Read ' + fmtTokens(it.cacheReadTokens) + ' · Write ' + fmtTokens(it.cacheWriteTokens));
+            : (routeNote + 'In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache Read ' + fmtTokens(it.cacheReadTokens) + ' · Write ' + fmtTokens(it.cacheWriteTokens));
           var sc = document.createElement('div');
           sc.className = 'tm-um-subcard';
           sc.innerHTML =
