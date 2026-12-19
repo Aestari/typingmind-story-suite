@@ -1053,9 +1053,10 @@
       if (!btns) return;
 
       var onChat = !Core || typeof Core.isChatPageVisible !== 'function' || Core.isChatPageVisible();
+      var spendingOpen = !!document.getElementById('tm-usage-spending-page');
       var sc = getChatScroller();
       var maxScroll = sc ? (sc.scrollHeight - sc.clientHeight) : 0;
-      var canScroll = !!(onChat && sc && maxScroll > 180);
+      var canScroll = !!(onChat && !spendingOpen && sc && maxScroll > 180);
 
       if (!canScroll) {
         btns.topBtn.classList.remove('tm-jump-show');

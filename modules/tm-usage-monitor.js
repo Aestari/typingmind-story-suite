@@ -116,8 +116,38 @@
   var activeDashboardTab = 'overview'; // 'overview' | 'threads' | 'log' | 'settings'
   var activeRange = '30d'; // '15m' | '24h' | '7d' | '30d' | 'all'
   var activeChartGranularity = 'daily'; // 'daily' | 'monthly'
+  var activeChartGroup = 'provider'; // 'provider' | 'model'
   var selectedChartBucketKey = '';
   var breakdownMode = 'providers'; // 'providers' | 'models'
+  var MODEL_PALETTE = ['#3b82f6', '#f43f5e', '#10b981', '#f59e0b', '#a855f7', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1'];
+
+  function shortModelLabel(modelName) {
+    var m = String(modelName || 'Unknown').trim();
+    if (/^openrouter\//i.test(m)) {
+      var parts = m.split('/');
+      return 'OR: ' + parts[parts.length - 1];
+    }
+    if (m.indexOf('/') !== -1) {
+      var segs = m.split('/');
+      return 'OR: ' + segs[segs.length - 1];
+    }
+    return m;
+  }
+
+  function buildModelColorMap() {
+    var totals = {};
+    events.forEach(function (ev) {
+      if (!ev) return;
+      var mk = ev.model || 'Unknown';
+      totals[mk] = (totals[mk] || 0) + (ev.usd || 0);
+    });
+    var sorted = Object.keys(totals).sort(function (a, b) { return totals[b] - totals[a]; });
+    var map = {};
+    sorted.forEach(function (mk, idx) {
+      map[mk] = MODEL_PALETTE[idx % MODEL_PALETTE.length];
+    });
+    return map;
+  }
   var lastRegenClickAt = 0;
   var idbSyncInFlight = false;
   var lastFullIdbSyncAt = 0;
@@ -829,7 +859,7 @@
     return out;
   }
 
-  function computeChartBuckets(granularity) {
+  function computeChartBuckets(granularity, groupMode, modelColorMap) {
     var now = new Date();
     var buckets = [];
     var byKey = {};
@@ -848,7 +878,9 @@
           totalUsd: 0,
           count: 0,
           tokens: 0,
-          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 }
+          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 },
+          byModel: {},
+          segments: {}
         };
         buckets.push(bObj);
         byKey[mk] = bObj;
@@ -866,24 +898,84 @@
           totalUsd: 0,
           count: 0,
           tokens: 0,
-          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 }
+          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 },
+          byModel: {},
+          segments: {}
         };
         buckets.push(dObj);
         byKey[dk] = dObj;
       }
     }
 
+    var provTotals = {};
+    var modelTotals = {};
     events.forEach(function (ev) {
       if (!ev || !ev.ts) return;
       var k = granularity === 'monthly' ? formatMonthYm(ev.ts) : formatDateYmd(ev.ts);
       var b = byKey[k];
       if (!b) return;
       var pk = classifyEventProvider(ev);
-      b.totalUsd += ev.usd || 0;
+      var mn = ev.model || 'Unknown';
+      var u = ev.usd || 0;
+      b.totalUsd += u;
       b.count++;
       b.tokens += ev.totalTokens || 0;
-      b.byProvider[pk] = (b.byProvider[pk] || 0) + (ev.usd || 0);
+      b.byProvider[pk] = (b.byProvider[pk] || 0) + u;
+      b.byModel[mn] = (b.byModel[mn] || 0) + u;
+      provTotals[pk] = (provTotals[pk] || 0) + u;
+      modelTotals[mn] = (modelTotals[mn] || 0) + u;
     });
+
+    /* Build clean, dynamic legend series (only shows active providers; top 6 models + Other if needed) */
+    var series = [];
+    if (groupMode === 'model') {
+      var sortedModels = Object.keys(modelTotals).filter(function (m) { return modelTotals[m] > 0; }).sort(function (a, b) { return modelTotals[b] - modelTotals[a]; });
+      var topModels = sortedModels.slice(0, 6);
+      var hasOverflow = sortedModels.length > 6;
+      var topSet = {};
+      topModels.forEach(function (m) {
+        topSet[m] = true;
+        series.push({
+          key: m,
+          label: shortModelLabel(m),
+          fullTitle: m,
+          color: (modelColorMap && modelColorMap[m]) || MODEL_PALETTE[0]
+        });
+      });
+      if (hasOverflow) {
+        series.push({ key: '__other_models__', label: 'Other models', fullTitle: 'Other models', color: '#64748b' });
+      }
+      buckets.forEach(function (b) {
+        Object.keys(b.byModel).forEach(function (m) {
+          var v = b.byModel[m] || 0;
+          if (v <= 0) return;
+          var sk = topSet[m] ? m : '__other_models__';
+          b.segments[sk] = (b.segments[sk] || 0) + v;
+        });
+      });
+    } else {
+      PROVIDER_ORDER.forEach(function (pk) {
+        if ((provTotals[pk] || 0) > 0) {
+          series.push({
+            key: pk,
+            label: PROVIDER_META[pk].short,
+            fullTitle: PROVIDER_META[pk].label,
+            color: PROVIDER_META[pk].color
+          });
+        }
+      });
+      if (!series.length) {
+        ['anthropic', 'openrouter'].forEach(function (pk) {
+          series.push({ key: pk, label: PROVIDER_META[pk].short, fullTitle: PROVIDER_META[pk].label, color: PROVIDER_META[pk].color });
+        });
+      }
+      buckets.forEach(function (b) {
+        series.forEach(function (s) {
+          var v = b.byProvider[s.key] || 0;
+          if (v > 0) b.segments[s.key] = v;
+        });
+      });
+    }
 
     var capUsd = granularity === 'monthly' ? (cfg.cap30dUsd || 60) : (cfg.cap24hRedUsd || 3.5);
     var maxUsd = capUsd * 1.18;
@@ -896,6 +988,7 @@
 
     return {
       buckets: buckets,
+      series: series,
       capUsd: capUsd,
       maxUsd: maxUsd,
       overCapCount: overCapCount
@@ -1105,9 +1198,10 @@
     '#' + RAIL_BTN_ID + '.compact .tm-um-rail-lbl { display: none !important; }',
     '#' + RAIL_BTN_ID + '.compact .tm-um-status-dot { top: 4px; right: 4px; width: 6px; height: 6px; }',
     '.tm-um-rail-lbl { font-size: 10px; font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; white-space: nowrap; }',
-    '.tm-um-status-dot { position: absolute; top: 5px; right: 9px; width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 0 1.5px #18181b; }',
-    '.tm-um-status-dot.amber { background: #fbbf24; }',
-    '.tm-um-status-dot.red { background: #f87171; animation: tmUmPulse 1.4s infinite; }',
+    '.tm-um-status-dot { display: none; position: absolute; top: 5px; right: 9px; width: 7px; height: 7px; border-radius: 999px; box-shadow: 0 0 0 1.5px #18181b; }',
+    '.tm-um-status-dot.amber { display: block; background: #fbbf24; }',
+    '.tm-um-status-dot.red { display: block; background: #f87171; animation: tmUmPulse 1.4s infinite; }',
+    'body:has(#' + PAGE_ID + ') #tm-rn-jump-top, body:has(#' + PAGE_ID + ') #tm-rn-jump-bot { display: none !important; }',
     '@keyframes tmUmPulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.75; } }',
 
     '#' + SOFT_CONFIRM_ID + ' { display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 7px 11px; margin: 0 auto 6px auto; max-width: 820px; border-radius: 9px; background: rgba(127, 29, 29, 0.36); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 11.5px; font-weight: 600; }',
@@ -1820,17 +1914,39 @@
       addPaceBar('Rolling 30-Day · Monthly Pace', s30d, cfg.cap30dUsd * 0.80, cfg.cap30dUsd);
       midGrid.appendChild(pacePanel);
 
-      /* RIGHT PANEL: Interactive Stacked Bar Chart by Provider (Daily 14d / Monthly 12m) */
+      /* RIGHT PANEL: Interactive Stacked Bar Chart (By Provider / By Model · 14 Days / 12 Months) */
+      var modelColorMap = buildModelColorMap();
       var chartPanel = document.createElement('div');
       chartPanel.className = 'tm-um-panel';
-      var chartData = computeChartBuckets(activeChartGranularity);
+      var chartData = computeChartBuckets(activeChartGranularity, activeChartGroup, modelColorMap);
 
       var chartHead = document.createElement('div');
       chartHead.className = 'tm-um-panel-head';
       var chLeft = document.createElement('div');
+      var groupWord = activeChartGroup === 'model' ? 'Model' : 'Provider';
       chLeft.innerHTML =
-        '<div class="tm-um-panel-title">' + (activeChartGranularity === 'daily' ? 'Daily API Spend by Provider (14d)' : 'Monthly API Spend by Provider (12m)') + '</div>' +
+        '<div class="tm-um-panel-title">' + (activeChartGranularity === 'daily' ? ('Daily API Spend by ' + groupWord + ' (14d)') : ('Monthly API Spend by ' + groupWord + ' (12m)')) + '</div>' +
         '<div class="tm-um-panel-sub">Click any bar to inspect breakdown. Dashed line = ' + (activeChartGranularity === 'daily' ? '24h Peak Cap.' : '30d Monthly Cap.') + '</div>';
+
+      var chControls = document.createElement('div');
+      chControls.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
+
+      var chGroupWrap = document.createElement('div');
+      chGroupWrap.style.cssText = 'display:flex;gap:4px;';
+      [
+        { id: 'provider', label: 'By Provider' },
+        { id: 'model', label: 'By Model' }
+      ].forEach(function (gm) {
+        var mb = document.createElement('button');
+        mb.type = 'button';
+        mb.className = 'tm-um-mini-btn' + (activeChartGroup === gm.id ? ' primary' : '');
+        mb.textContent = gm.label;
+        mb.onclick = function () {
+          activeChartGroup = gm.id;
+          renderDashboardModal();
+        };
+        chGroupWrap.appendChild(mb);
+      });
 
       var chToggle = document.createElement('div');
       chToggle.style.cssText = 'display:flex;gap:4px;';
@@ -1849,18 +1965,20 @@
         };
         chToggle.appendChild(gb);
       });
+      chControls.appendChild(chGroupWrap);
+      chControls.appendChild(chToggle);
       chartHead.appendChild(chLeft);
-      chartHead.appendChild(chToggle);
+      chartHead.appendChild(chControls);
       chartPanel.appendChild(chartHead);
 
-      /* Legend */
+      /* Dynamic Legend (only shows providers or models that actually have usage!) */
       var legend = document.createElement('div');
       legend.className = 'tm-um-legend';
-      PROVIDER_ORDER.forEach(function (pk) {
-        var pm = PROVIDER_META[pk];
+      chartData.series.forEach(function (s) {
         var item = document.createElement('span');
         item.className = 'tm-um-legend-item';
-        item.innerHTML = '<span class="tm-um-dot" style="background:' + pm.color + ';"></span>' + pm.short;
+        item.title = s.fullTitle;
+        item.innerHTML = '<span class="tm-um-dot" style="background:' + s.color + ';"></span>' + escHtml(s.label);
         legend.appendChild(item);
       });
       chartPanel.appendChild(legend);
@@ -1918,13 +2036,13 @@
         stack.style.height = (b.totalUsd > 0 ? Math.max(3, totalPct) : 0).toFixed(1) + '%';
 
         if (b.totalUsd > 0) {
-          PROVIDER_ORDER.forEach(function (pk) {
-            var v = b.byProvider[pk] || 0;
+          chartData.series.forEach(function (s) {
+            var v = b.segments[s.key] || 0;
             if (v <= 0) return;
             var seg = document.createElement('div');
             seg.style.height = ((v / b.totalUsd) * 100).toFixed(2) + '%';
             seg.style.minHeight = '2px';
-            seg.style.background = (PROVIDER_META[pk] || PROVIDER_META.other).color;
+            seg.style.background = s.color;
             stack.appendChild(seg);
           });
         }
@@ -1945,18 +2063,18 @@
       if (inspectedBucket) {
         var insp = document.createElement('div');
         insp.className = 'tm-um-chart-inspect';
-        var provBreakdown = [];
-        PROVIDER_ORDER.forEach(function (pk) {
-          var v = inspectedBucket.byProvider[pk] || 0;
+        var segBreakdown = [];
+        chartData.series.forEach(function (s) {
+          var v = inspectedBucket.segments[s.key] || 0;
           if (v > 0) {
-            provBreakdown.push('<span style="color:' + PROVIDER_META[pk].color + ';font-weight:600;">' + PROVIDER_META[pk].short + ' ' + fmtMoneyPrimary(v) + '</span>');
+            segBreakdown.push('<span style="color:' + s.color + ';font-weight:600;" title="' + escHtml(s.fullTitle) + '">' + escHtml(s.label) + ' ' + fmtMoneyPrimary(v) + '</span>');
           }
         });
         insp.innerHTML =
           '<div><strong style="color:#fff;">' + inspectedBucket.fullLabel + '</strong> · ' +
           '<strong style="color:#60a5fa;">' + fmtMoneyPrimary(inspectedBucket.totalUsd) + '</strong> ' +
           '<span style="color:#71717a;">(' + fmtUsd(inspectedBucket.totalUsd) + ' USD · ' + inspectedBucket.count + ' replies)</span></div>' +
-          '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;">' + (provBreakdown.length ? provBreakdown.join(' · ') : '<span style="color:#6b7280;">No API spend recorded</span>') + '</div>';
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;">' + (segBreakdown.length ? segBreakdown.join(' · ') : '<span style="color:#6b7280;">No API spend recorded</span>') + '</div>';
         chartPanel.appendChild(insp);
       }
 
@@ -2017,6 +2135,7 @@
         itemsList.slice(0, 10).forEach(function (it) {
           var sharePct = ((it.usd / totalUsdForShare) * 100);
           var titleStr = breakdownMode === 'providers' ? it.label : it.model;
+          var cardColor = breakdownMode === 'providers' ? it.color : (modelColorMap[it.model] || it.color);
           var descStr = breakdownMode === 'providers'
             ? (it.role + '<br/>In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache R ' + fmtTokens(it.cacheReadTokens) + ' · W ' + fmtTokens(it.cacheWriteTokens))
             : ('In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache Read ' + fmtTokens(it.cacheReadTokens) + ' · Write ' + fmtTokens(it.cacheWriteTokens));
@@ -2025,12 +2144,12 @@
           sc.innerHTML =
             '<div class="tm-um-subcard-top">' +
               '<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
-                '<span class="tm-um-dot round" style="background:' + it.color + ';"></span>' +
+                '<span class="tm-um-dot round" style="background:' + cardColor + ';"></span>' +
                 '<span style="overflow:hidden;text-overflow:ellipsis;" title="' + escHtml(titleStr) + '">' + escHtml(titleStr) + '</span>' +
               '</span>' +
               '<span style="font-variant-numeric:tabular-nums;flex-shrink:0;">' + fmtMoneyPrimary(it.usd) + '</span>' +
             '</div>' +
-            '<div class="tm-um-bar-bg" style="height:5px;"><div class="tm-um-bar-fill" style="width:' + Math.max(3, sharePct).toFixed(1) + '%;background:' + it.color + ';"></div></div>' +
+            '<div class="tm-um-bar-bg" style="height:5px;"><div class="tm-um-bar-fill" style="width:' + Math.max(3, sharePct).toFixed(1) + '%;background:' + cardColor + ';"></div></div>' +
             '<div class="tm-um-subcard-desc">' + descStr + '</div>' +
             '<div class="tm-um-subcard-foot"><span>' + it.count + 'x · ' + sharePct.toFixed(1) + '% share</span><span>Last: ' + (it.lastTs ? formatDateYmd(it.lastTs) : '—') + '</span></div>';
           subGrid.appendChild(sc);
