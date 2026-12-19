@@ -733,6 +733,21 @@
 
         var aiBlocks = Core ? Core.getAssistantBlocks() : [];
         var userBlocks = Core ? Core.getUserBlocks() : [];
+
+        /* Fast-skip when not forced and every visible turn already has its fold strip mounted */
+        if (!forceRecheck) {
+          var needsWork = false;
+          for (var u = 0; u < userBlocks.length; u++) {
+            if (!userBlocks[u].dataset.tmTfKey || !userBlocks[u].querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
+          }
+          if (!needsWork) {
+            for (var a = 0; a < aiBlocks.length; a++) {
+              if (!aiBlocks[a].dataset.tmTfKey || !aiBlocks[a].querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
+            }
+          }
+          if (!needsWork) return;
+        }
+
         var combined = [];
         userBlocks.forEach(function (node) { combined.push({ role: 'user', el: node }); });
         aiBlocks.forEach(function (node) { combined.push({ role: 'ai', el: node }); });

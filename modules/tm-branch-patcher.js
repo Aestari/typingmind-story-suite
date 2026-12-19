@@ -167,6 +167,9 @@
   }
 
   function getAssistantMessageBlocks(forceRefresh) {
+    if (!forceRefresh && window.TMCore && typeof window.TMCore.getAssistantBlocks === 'function') {
+      return window.TMCore.getAssistantBlocks();
+    }
     var now = Date.now();
     if (!forceRefresh && aiBlocksCache.list && now < aiBlocksCache.expiresAt) {
       return aiBlocksCache.list;
@@ -2042,6 +2045,12 @@
 
   function buildBarForBlock(respBlock, isLatestBlock) {
     if (!respBlock || respBlock.querySelector('.tm-bp-turn-bar')) return;
+    /* O(1) fast-skip for already-checked non-patch story turns whose text length & origin state haven't changed */
+    var rawLen = (respBlock.textContent || '').length;
+    var hasActiveOrigin = !!(activeOriginMeta && activeOriginMeta.originalQuote);
+    var skipSig = rawLen + ':' + (isLatestBlock ? '1' : '0') + ':' + (hasActiveOrigin ? '1' : '0');
+    if (respBlock.dataset && respBlock.dataset.tmBpSkipSig === skipSig) return;
+
     var fastText = readFastBlockText(respBlock);
     if (!fastText || fastText.length < 2) return;
 
@@ -2050,10 +2059,12 @@
     var isCriticReport = isDeepCriticReportBlock(respBlock);
     var criticItems = isCriticReport ? parseDeepCriticReportFixes(fastText) : [];
     var hasMultiOptions = !!(parsedOptions && parsedOptions.length >= 2);
-    var hasActiveOrigin = !!(activeOriginMeta && activeOriginMeta.originalQuote);
 
     /* Show action bar ONLY on Patch Answers, Deep Critic Audit Reports, or active patch target reply */
-    if (!isPatchAns && !criticItems.length && !(isLatestBlock && hasActiveOrigin)) return;
+    if (!isPatchAns && !criticItems.length && !(isLatestBlock && hasActiveOrigin)) {
+      if (respBlock.dataset) respBlock.dataset.tmBpSkipSig = skipSig;
+      return;
+    }
 
     var bar = document.createElement('div');
     bar.setAttribute('data-tm-ui', '1');
@@ -2184,6 +2195,7 @@
   function refreshSinglePatchBlock(respBlock) {
     if (!respBlock) return;
     invalidateBlocksCache();
+    if (respBlock.dataset) delete respBlock.dataset.tmBpSkipSig;
     respBlock.querySelectorAll('.tm-bp-turn-bar').forEach(function (oldBar) { oldBar.remove(); });
     var aiBlocks = getAssistantMessageBlocks();
     var idx = aiBlocks.indexOf(respBlock);
@@ -2303,6 +2315,10 @@
     });
     if (document.body) domObserver.observe(document.body, { childList: true, subtree: true });
   }
-  document.addEventListener('focusin', function () { scheduleSafeRun(80); }, true);
+  document.addEventListener('focusin', function (e) {
+    if (e && e.target && (e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) {
+      syncEditorBodyFlag();
+    }
+  }, true);
   document.addEventListener('focusout', function () { scheduleSafeRun(120); }, true);
 })();

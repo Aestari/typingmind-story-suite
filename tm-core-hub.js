@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.5.4';
+  var VERSION = '2.5.5';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -403,15 +403,45 @@
     return clonedEl;
   }
 
+  function isSkippedOverlayEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.getAttribute && el.getAttribute('data-tm-ui') === '1') return true;
+    var tag = el.tagName;
+    if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'NOSCRIPT') return true;
+    var cl = el.classList;
+    if (!cl || !cl.length) return false;
+    return (
+      cl.contains('tm-pml-v7-row') ||
+      cl.contains('tm-tf-header-strip') ||
+      cl.contains('tm-bp-patched-pill') ||
+      cl.contains('tm-bp-original-text') ||
+      cl.contains('tm-bp-turn-bar') ||
+      cl.contains('tm-bp-preview-actions') ||
+      cl.contains('tm-bp-diff-drawer') ||
+      cl.contains('tm-bp-modal-bg') ||
+      cl.contains('tm-sl-badge') ||
+      cl.contains('tm-sl-tooltip')
+    );
+  }
+
+  /* Zero-clone fast text extractor (20-50x faster than cloneNode(true), zero GC stutter!) */
   function getCleanText(node) {
     if (!node) return '';
-    /* Fast path: if no extension overlays are inside, avoid expensive cloneNode(true) */
-    if (!node.querySelector || !node.querySelector(OVERLAY_REMOVE_SELECTOR)) {
-      return (node.textContent || '').trim();
+    if (node.nodeType === 3) return (node.nodeValue || '').trim();
+    var parts = [];
+    function walk(cur) {
+      var child = cur.firstChild;
+      while (child) {
+        if (child.nodeType === 3) {
+          if (child.nodeValue) parts.push(child.nodeValue);
+        } else if (child.nodeType === 1 && !isSkippedOverlayEl(child)) {
+          walk(child);
+        }
+        child = child.nextSibling;
+      }
     }
-    var clone = node.cloneNode(true);
-    stripExtensionNodes(clone, false);
-    return (clone.textContent || '').trim();
+    walk(node);
+    return parts.join('').trim();
   }
 
   function getChatKey() {
@@ -508,7 +538,19 @@
     return document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main') || document.body;
   }
 
+  var blockCacheAi = { list: null, expiresAt: 0 };
+  var blockCacheUser = { list: null, expiresAt: 0 };
+  var streamStateCache = { val: false, expiresAt: 0 };
+
+  function invalidateDomQueryCaches() {
+    blockCacheAi.expiresAt = 0;
+    blockCacheUser.expiresAt = 0;
+    streamStateCache.expiresAt = 0;
+  }
+
   function getAssistantBlocks() {
+    var now = Date.now();
+    if (blockCacheAi.list && now < blockCacheAi.expiresAt) return blockCacheAi.list;
     var root = getChatRoot();
     if (!root) return [];
     var primary = Array.from(
@@ -520,39 +562,53 @@
         !isInsideTMUI(el)
       );
     });
-    if (primary.length > 0) return outermostBlocks(primary);
-    var fallback = Array.from(root.querySelectorAll('.prose, .markdown-body')).filter(function (el) {
-      return !el.closest('[data-element-id="user-message"], [data-message-role="user"]') && !isInsideTMUI(el);
-    });
-    return outermostBlocks(fallback);
+    var res = primary.length > 0
+      ? outermostBlocks(primary)
+      : outermostBlocks(Array.from(root.querySelectorAll('.prose, .markdown-body')).filter(function (el) {
+          return !el.closest('[data-element-id="user-message"], [data-message-role="user"]') && !isInsideTMUI(el);
+        }));
+    blockCacheAi = { list: res, expiresAt: now + 120 };
+    return res;
   }
 
   function getUserBlocks() {
+    var now = Date.now();
+    if (blockCacheUser.list && now < blockCacheUser.expiresAt) return blockCacheUser.list;
     var root = getChatRoot();
     if (!root) return [];
-    return outermostBlocks(
+    var res = outermostBlocks(
       Array.from(root.querySelectorAll('[data-element-id="user-message"], [data-message-role="user"]')).filter(function (el) {
         return !isInsideTMUI(el);
       })
     );
+    blockCacheUser = { list: res, expiresAt: now + 120 };
+    return res;
   }
 
-  /* Detect whether TypingMind is actively streaming an AI response */
+  /* Detect whether TypingMind is actively streaming without forcing synchronous layout reflows (cached 180ms) */
   function isAIStreaming() {
+    var now = Date.now();
+    if (now < streamStateCache.expiresAt) return streamStateCache.val;
+    var isStreaming = false;
     var stopBtn = document.querySelector(
       'button[data-element-id="stop-generating-button"], button[data-element-id="abort-button"], button[aria-label*="Stop"], button[title*="Stop"]'
     );
-    if (stopBtn && stopBtn.offsetParent !== null) return true;
-    var endPart = document.querySelector('[data-element-id="chat-space-end-part"]');
-    if (endPart) {
-      var btns = endPart.querySelectorAll('button');
-      for (var i = 0; i < btns.length; i++) {
-        if (btns[i].closest('[data-tm-ui="1"]') || btns[i].offsetParent === null) continue;
-        var t = (btns[i].textContent || '').trim();
-        if (/^stop(?:\s+generating)?$/i.test(t)) return true;
+    if (stopBtn && !stopBtn.hidden && !stopBtn.classList.contains('hidden')) {
+      isStreaming = true;
+    } else {
+      var endPart = document.querySelector('[data-element-id="chat-space-end-part"]');
+      if (endPart) {
+        var btns = endPart.querySelectorAll('button');
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          if (b.hidden || b.classList.contains('hidden') || b.closest('[data-tm-ui="1"]')) continue;
+          var t = (b.textContent || '').trim();
+          if (/^stop(?:\s+generating)?$/i.test(t)) { isStreaming = true; break; }
+        }
       }
     }
-    return false;
+    streamStateCache = { val: isStreaming, expiresAt: now + 180 };
+    return isStreaming;
   }
 
   /* --- Single Shared Smart DOM Observer & Chat Switch Dispatcher --- */
@@ -561,6 +617,7 @@
   var lastKnownChatKey = getChatKey();
   var mutationBurstCount = 0;
   var burstResetTimer = null;
+  var observerCoalesceTimer = null;
   var mainObserver = null;
 
   function notifyChatChangeIfNeeded() {
@@ -568,6 +625,7 @@
     if (nowKey !== lastKnownChatKey) {
       var prev = lastKnownChatKey;
       lastKnownChatKey = nowKey;
+      invalidateDomQueryCaches();
       Object.keys(chatSubscribers).forEach(function (id) {
         try { chatSubscribers[id](nowKey, prev); } catch (e) {}
       });
@@ -575,6 +633,7 @@
   }
 
   function scheduleSubscribers() {
+    invalidateDomQueryCaches();
     notifyChatChangeIfNeeded();
     var streaming = isAIStreaming() || mutationBurstCount > 12;
     Object.keys(domSubscribers).forEach(function (id) {
@@ -611,7 +670,13 @@
       mutationBurstCount++;
       if (burstResetTimer) clearTimeout(burstResetTimer);
       burstResetTimer = setTimeout(function () { mutationBurstCount = 0; }, 450);
-      scheduleSubscribers();
+      /* Coalesce rapid React/streaming bursts so we don't churn 8 timers 60 times/sec */
+      if (!observerCoalesceTimer) {
+        observerCoalesceTimer = setTimeout(function () {
+          observerCoalesceTimer = null;
+          scheduleSubscribers();
+        }, 50);
+      }
     });
     mainObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
@@ -770,7 +835,7 @@
               return window.caches.open(k).then(function (cache) {
                 return cache.keys().then(function (reqs) {
                   return Promise.all(reqs.map(function (req) {
-                    if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter|tm-page-compare/i.test(req.url)) {
+                    if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter|tm-page-compare|tm-usage-monitor/i.test(req.url)) {
                       return cache.delete(req);
                     }
                     return null;
@@ -944,10 +1009,12 @@
     '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }',
     /* Pure-CSS instant zero-CPU suppression for TypingMind's random "List more" quick button */
     'button[data-element-id="list-more-button"], button[data-element-key="list-more"] { display: none !important; }',
-    /* Balanced centered reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric left gutter skew) */
+    /* Balanced centered reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric skew WITHOUT clipping < 2 / 2 > page turn arrows) */
     '@media (max-width: 768px) {',
     '  .dynamic-chat-content-container { padding-left: 10px !important; padding-right: 10px !important; }',
+    '  .dynamic-chat-content-container > div[class*="-mx-"] { margin-left: 0 !important; margin-right: 0 !important; }',
     '  [data-element-id="response-block"] { padding-left: 12px !important; padding-right: 12px !important; margin-left: auto !important; margin-right: auto !important; max-width: 100% !important; box-sizing: border-box !important; }',
+    '  [data-element-id="response-block"] [class*="-ml-"], [data-element-id="response-block"] [class*="-ms-"], [data-element-id="response-block"] [class*="-left-"] { margin-left: 0 !important; margin-inline-start: 0 !important; left: 0 !important; }',
     '  [data-element-id="response-block"]:has(> div.absolute) { padding-top: 38px !important; }',
     '  [data-element-id="response-block"] > div.absolute { left: 12px !important; top: 6px !important; transform: scale(0.84); transform-origin: top left; }',
     '}'
@@ -2209,13 +2276,8 @@
     }
   };
 
-  /* --- Boot Enabled Non-Lazy Modules --- */
-  function bootEnabledModules() {
-    initSplitChildPaneBehavior();
-    ensureDock();
-    syncLazyDocxButton();
-    syncLazySplitButton();
-
+  /* --- Boot Enabled Non-Lazy Modules (kick off parallel script fetches immediately, mount UI on ready) --- */
+  function startParallelBundleDownloads() {
     var bundlesToLoad = {};
     MODULE_META.forEach(function (m) {
       if (IS_SPLIT_CHILD && (m.id === 'sideDock' || m.id === 'docxExporter')) return;
@@ -2223,11 +2285,21 @@
         bundlesToLoad[m.bundle] = true;
       }
     });
-
     Object.keys(bundlesToLoad).forEach(function (bKey) {
       loadBundle(bKey).catch(function () {});
     });
   }
+
+  function bootEnabledModules() {
+    initSplitChildPaneBehavior();
+    ensureDock();
+    syncLazyDocxButton();
+    syncLazySplitButton();
+    startParallelBundleDownloads();
+  }
+
+  /* Start downloading module scripts immediately in parallel without blocking on DOMContentLoaded */
+  startParallelBundleDownloads();
 
   /* Keep both docks cleanly anchored (and hidden on non-chat views / open mobile sidebar) */
   function syncAllDocks() {

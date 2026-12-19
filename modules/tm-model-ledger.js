@@ -1039,10 +1039,9 @@
       var saved = getSavedModel(turnIdx, pInfo.page);
       var manual = isManuallySet(turnIdx, pInfo.page);
       var slotId = ck + '#' + turnIdx + ':' + pInfo.page;
-      var cleanLen = (Core ? Core.getCleanText(blockEl) : (blockEl.textContent || '')).length;
-
-      /* Detect active growth on the latest reply (even if Stop button wasn't caught between debounce ticks) */
+      /* Only measure text length on the latest reply (zero cloning on historical turns!) */
       var isLatest = (idx === blocks.length - 1);
+      var cleanLen = isLatest ? (blockEl.textContent || '').length : 0;
       var latestGrowing = false;
       if (isLatest) {
         if (slotId === lastLatestBlockKey && cleanLen > lastLatestBlockLen + 4) {

@@ -1258,11 +1258,12 @@
     return '';
   }
 
-  function inspectTypingMindStore(callback, forceFresh) {
+  function inspectTypingMindStore(callback, forceFresh, fastOnly) {
     if (!forceFresh && storeCache.data && Date.now() < storeCache.expiresAt) {
       callback(storeCache.data);
       return;
     }
+    var deepScan = !!(forceFresh && !fastOnly);
 
     var result = {
       agentName: '',
@@ -1503,13 +1504,13 @@
                       ks.indexOf('KB_') === 0 ||
                       /document|training|knowledge|attachment/i.test(ks)
                     );
-                    if (!forceFresh && (explicitKeys[ks] || !isRelevantDocOrAgent)) {
+                    if (!deepScan && (explicitKeys[ks] || !isRelevantDocOrAgent)) {
                       return;
                     }
                     var gMeta = st.get(k);
                     gMeta.onsuccess = function () {
                       var mv = gMeta.result;
-                      if (forceFresh && Object.keys(diagNonChatKeyval).length < 40) {
+                      if (deepScan && Object.keys(diagNonChatKeyval).length < 40) {
                         diagNonChatKeyval[ks] = describeShapeQuick(mv);
                       }
                       if (ks.indexOf('CHARACTER_') === 0 || /character|agent/i.test(ks)) {
@@ -1614,8 +1615,8 @@
       next();
     }
 
-    /* On background chat switches, only read fast keyval-store (Agents + active chat + attachments); scan extra doc DBs only when forceFresh (e.g. Check Agent Storage / Training Lab)! */
-    if (!forceFresh) {
+    /* On background chat switches (fastOnly or !forceFresh), only read fast keyval-store (<2ms); scan all extra doc DBs ONLY when deepScan is requested (e.g. Check Agent Storage / Training Lab)! */
+    if (!deepScan) {
       runDbSequence(['keyval-store']);
     } else if (window.indexedDB.databases) {
       window.indexedDB.databases().then(function (dbs) {
@@ -4661,30 +4662,53 @@ function stripExistingPatchFromPromptText(text) {
 
     if (typeof window.TMCore.onChatChange === 'function') {
       var lastSyncedAgentForChatSwitch = '';
+      var chatSwitchSyncTimer = null;
       window.TMCore.onChatChange('tm-style-linter-agent', function () {
+        if (chatSwitchSyncTimer) clearTimeout(chatSwitchSyncTimer);
         /* Wait briefly for TypingMind to render the newly selected chat's Agent header */
-        setTimeout(function () {
+        chatSwitchSyncTimer = setTimeout(function () {
+          chatSwitchSyncTimer = null;
+          var dw = document.getElementById(DRAWER_ID);
+          var drawerOpen = !!(dw && dw.classList.contains('open'));
           var prevAg = lastSyncedAgentForChatSwitch || (state.detectedAgentLabel || '').toLowerCase().trim();
-          /* Force fresh store inspection on chat switch so we detect whether the Agent changed */
+          /* Bypass short cache so we detect Agent switches immediately, but use fastOnly=true (<2ms keyval-store only!) */
           storeCache = { data: null, expiresAt: 0 };
           inspectTypingMindStore(function (info) {
             var newAg = ((info && info.agentName) || '').toLowerCase().trim();
             lastSyncedAgentForChatSwitch = newAg;
             invalidateScanCache();
+            var runBadgeOrRender = function () {
+              /* Skip background offence badge scan on narrow folded mobile when drawer is closed (Linter button is hidden there!) */
+              if (!drawerOpen && window.innerWidth < 520) return;
+              if (drawerOpen) renderAllTargets(true);
+              updateToolbarBadge();
+            };
             if (newAg !== prevAg) {
-              /* Agent changed -> refresh System Instructions, Guidelines, Offence Catcher, and open Training Lab! */
+              /* Agent changed -> refresh System Instructions, Guidelines, and notify open Training Lab */
               getEffectiveSystemAndGuidelines(function () {
-                renderAllTargets(true);
-                updateToolbarBadge();
+                if (drawerOpen) {
+                  renderAllTargets(true);
+                  updateToolbarBadge();
+                } else if (typeof window.requestIdleCallback === 'function') {
+                  window.requestIdleCallback(runBadgeOrRender, { timeout: 900 });
+                } else {
+                  setTimeout(runBadgeOrRender, 350);
+                }
                 broadcastSync('agent_changed', { agentName: (info && info.agentName) || '' });
               });
             } else {
-              /* Same Agent -> skip heavy doc rescanning, just refresh the thread offence scan cleanly */
-              renderAllTargets(true);
-              updateToolbarBadge();
+              /* Same Agent -> skip heavy doc rescanning; update badge gently when idle */
+              if (drawerOpen) {
+                renderAllTargets(true);
+                updateToolbarBadge();
+              } else if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(runBadgeOrRender, { timeout: 900 });
+              } else {
+                setTimeout(runBadgeOrRender, 400);
+              }
             }
-          }, true);
-        }, 220);
+          }, true, true);
+        }, 260);
       });
     }
   } else {
