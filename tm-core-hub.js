@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.4.10';
+  var VERSION = '2.5.0';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -181,13 +181,24 @@
       lazy: true,
       desktopDefault: true,
       mobileDefault: true
+    },
+    {
+      id: 'usageMonitor',
+      file: 'modules/tm-usage-monitor.js',
+      bundle: 'usageMonitor',
+      label: 'API Usage, Cost & Cache Monitor',
+      desc: 'Rolling burn alerts, AUD landed costs, 5m/1h cache timer & sidebar view',
+      instant: true,
+      lazy: false,
+      desktopDefault: true,
+      mobileDefault: true
     }
   ];
 
   var PRESETS = {
     drafting: {
       label: '✍️ Drafting',
-      desc: 'Side Dock, Chapters, Model Ledger, Typography & Turn Folder',
+      desc: 'Side Dock, Chapters, Model Ledger, Typography, Turn Folder & Usage Monitor',
       flags: {
         typography: true,
         chapters: true,
@@ -198,12 +209,13 @@
         styleStudio: false,
         branchPatcher: false,
         docxExporter: true,
-        pageCompare: true
+        pageCompare: true,
+        usageMonitor: true
       }
     },
     polishing: {
       label: '🧹 Polishing',
-      desc: 'Style Linter, Studio, Branch Patcher, Turn Folder & Model Ledger',
+      desc: 'Style Linter, Studio, Branch Patcher, Turn Folder, Model Ledger & Usage Monitor',
       flags: {
         typography: true,
         chapters: true,
@@ -214,7 +226,8 @@
         styleStudio: true,
         branchPatcher: true,
         docxExporter: true,
-        pageCompare: true
+        pageCompare: true,
+        usageMonitor: true
       }
     },
     reading: {
@@ -231,7 +244,8 @@
         styleStudio: false,
         branchPatcher: false,
         docxExporter: true,
-        pageCompare: false
+        pageCompare: false,
+        usageMonitor: false
       }
     },
     safe: {
@@ -247,7 +261,8 @@
         styleStudio: false,
         branchPatcher: false,
         docxExporter: false,
-        pageCompare: false
+        pageCompare: false,
+        usageMonitor: false
       }
     },
     all: {
@@ -263,7 +278,8 @@
         styleStudio: true,
         branchPatcher: true,
         docxExporter: true,
-        pageCompare: true
+        pageCompare: true,
+        usageMonitor: true
       }
     }
   };
@@ -1367,6 +1383,44 @@
       reloadBar.appendChild(rTxt);
       reloadBar.appendChild(rBtn);
       body.appendChild(reloadBar);
+    }
+
+    /* Glanceable Mobile + Desktop API Usage & Burn Strip (Rolling 24h | Rolling 7d | OpenRouter Remaining) */
+    if (isEnabled('usageMonitor')) {
+      var uStats = (window.TMUsageMonitor && typeof window.TMUsageMonitor.getGlanceStats === 'function')
+        ? window.TMUsageMonitor.getGlanceStats()
+        : null;
+      var uCard = document.createElement('div');
+      uCard.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid ' +
+        (uStats && uStats.severity === 'red' ? 'rgba(248,113,113,0.55)' : (uStats && uStats.severity === 'amber' ? 'rgba(251,191,36,0.5)' : 'rgba(52,211,153,0.32)')) + ';';
+      var uGrid = document.createElement('div');
+      uGrid.style.cssText = 'display:grid;grid-template-columns:repeat(' + (uStats && uStats.orRemaining ? '3' : '2') + ', minmax(0,1fr));gap:6px;text-align:center;';
+      uGrid.innerHTML =
+        '<div><div style="font-size:9.5px;color:#a1a1aa;text-transform:uppercase;">Rolling 24h</div><strong style="font-size:12.5px;color:#f4f4f5;">' + (uStats ? uStats.rolling24h : '—') + '</strong></div>' +
+        '<div><div style="font-size:9.5px;color:#a1a1aa;text-transform:uppercase;">Rolling 7d</div><strong style="font-size:12.5px;color:#f4f4f5;">' + (uStats ? uStats.rolling7d : '—') + '</strong></div>' +
+        (uStats && uStats.orRemaining ? ('<div><div style="font-size:9.5px;color:#c8ff00;text-transform:uppercase;">OR Left</div><strong style="font-size:12.5px;color:#6ee7b7;">' + uStats.orRemaining + '</strong></div>') : '');
+      var uOpenBtn = document.createElement('button');
+      uOpenBtn.type = 'button';
+      uOpenBtn.className = 'tm-hub-preset-btn';
+      uOpenBtn.style.cssText = 'width:100%;text-align:center;padding:5px;border-color:rgba(52,211,153,0.45);color:#a7f3d0;';
+      uOpenBtn.textContent = '💰 Open Usage, Costs & Cache Dashboard';
+      uOpenBtn.onclick = function () {
+        panel.classList.remove('open');
+        var hb = document.getElementById('tm-hub-toggle-btn');
+        if (hb) hb.classList.remove('active');
+        if (window.TMUsageMonitor && typeof window.TMUsageMonitor.open === 'function') {
+          window.TMUsageMonitor.open();
+        } else {
+          loadBundle('usageMonitor').then(function () {
+            if (window.TMUsageMonitor && typeof window.TMUsageMonitor.open === 'function') {
+              window.TMUsageMonitor.open();
+            }
+          }).catch(function () {});
+        }
+      };
+      uCard.appendChild(uGrid);
+      uCard.appendChild(uOpenBtn);
+      body.appendChild(uCard);
     }
 
     /* Presets */
