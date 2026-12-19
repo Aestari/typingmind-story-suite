@@ -114,11 +114,57 @@
 
   var moduleEnabled = Core ? Core.isEnabled('usageMonitor') : true;
   var activeDashboardTab = 'overview'; // 'overview' | 'threads' | 'log' | 'settings'
-  var activeRange = '24h'; // '15m' | '24h' | '7d' | '30d' | 'all'
+  var activeRange = '30d'; // '15m' | '24h' | '7d' | '30d' | 'all'
+  var activeChartGranularity = 'daily'; // 'daily' | 'monthly'
+  var selectedChartBucketKey = '';
+  var breakdownMode = 'providers'; // 'providers' | 'models'
   var lastRegenClickAt = 0;
   var idbSyncInFlight = false;
   var lastFullIdbSyncAt = 0;
   var lastOrFetchAt = 0;
+  var pageLayoutRO = null;
+  var wsBarRO = null;
+  var sidebarTrackRaf = 0;
+
+  var PROVIDER_META = {
+    anthropic: { key: 'anthropic', label: 'Anthropic API (Claude)', short: 'Anthropic', color: '#3b82f6', role: 'Direct Claude API story engine' },
+    openrouter: { key: 'openrouter', label: 'OpenRouter', short: 'OpenRouter', color: '#f43f5e', role: 'Multi-model API router (Claude / other)' },
+    google: { key: 'google', label: 'Google AI (Gemini)', short: 'Google AI', color: '#eab308', role: 'Direct Gemini API models' },
+    openai: { key: 'openai', label: 'OpenAI API', short: 'OpenAI', color: '#22c55e', role: 'Direct GPT / o-series API models' },
+    other: { key: 'other', label: 'Other APIs', short: 'Other', color: '#a855f7', role: 'Other custom / third-party APIs' }
+  };
+  var PROVIDER_ORDER = ['anthropic', 'openrouter', 'google', 'openai', 'other'];
+
+  function classifyEventProvider(ev) {
+    var prov = String((ev && ev.provider) || '').toLowerCase();
+    var mdl = String((ev && ev.model) || '').toLowerCase();
+    if (prov.indexOf('openrouter') !== -1 || mdl.indexOf('openrouter') !== -1 || mdl.indexOf('/') !== -1 || /^[a-z0-9._-]+:\s+/.test(mdl)) {
+      return 'openrouter';
+    }
+    if (prov.indexOf('anthropic') !== -1 || /claude|sonnet|opus|haiku/.test(mdl)) {
+      return 'anthropic';
+    }
+    if (prov.indexOf('google') !== -1 || prov.indexOf('gemini') !== -1 || /gemini/.test(mdl)) {
+      return 'google';
+    }
+    if (prov.indexOf('openai') !== -1 || /\bgpt\b|^o[134]/.test(mdl)) {
+      return 'openai';
+    }
+    return 'other';
+  }
+
+  function formatDateYmd(ts) {
+    var d = new Date(ts || Date.now());
+    var y = d.getFullYear();
+    var m = String(d.getMonth() + 1).padStart(2, '0');
+    var day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function formatMonthYm(ts) {
+    var d = new Date(ts || Date.now());
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  }
 
   function saveCfg() { saveJson(CFG_KEY, cfg); }
   function saveEvents() {
@@ -671,8 +717,11 @@
       totalTokens: 0,
       nonCachedTokens: 0,
       cacheSavingsUsd: 0,
+      byProvider: {},
       byModel: {},
       byChat: {},
+      byDay: {},
+      peakDay: null,
       matchedEvents: []
     };
 
@@ -697,25 +746,160 @@
         out.cacheSavingsUsd += (ev.cacheReadTokens / 1e6) * p.inp * (1 - p.cr);
       }
 
+      var cwEv = (ev.cacheWrite5mTokens || 0) + (ev.cacheWrite1hTokens || 0);
+      var pKey = classifyEventProvider(ev);
+      if (!out.byProvider[pKey]) {
+        var pm = PROVIDER_META[pKey] || PROVIDER_META.other;
+        out.byProvider[pKey] = {
+          key: pKey,
+          label: pm.label,
+          short: pm.short,
+          color: pm.color,
+          role: pm.role,
+          usd: 0,
+          tokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          count: 0,
+          lastTs: 0
+        };
+      }
+      var pr = out.byProvider[pKey];
+      pr.usd += ev.usd || 0;
+      pr.tokens += ev.totalTokens || 0;
+      pr.inputTokens += ev.inputTokens || 0;
+      pr.outputTokens += ev.outputTokens || 0;
+      pr.cacheReadTokens += ev.cacheReadTokens || 0;
+      pr.cacheWriteTokens += cwEv;
+      pr.count++;
+      if ((ev.ts || 0) > pr.lastTs) pr.lastTs = ev.ts || 0;
+
       var mk = ev.model || 'Unknown';
-      if (!out.byModel[mk]) out.byModel[mk] = { model: mk, usd: 0, tokens: 0, count: 0 };
-      out.byModel[mk].usd += ev.usd || 0;
-      out.byModel[mk].tokens += ev.totalTokens || 0;
-      out.byModel[mk].count++;
+      if (!out.byModel[mk]) {
+        out.byModel[mk] = {
+          model: mk,
+          providerKey: pKey,
+          color: (PROVIDER_META[pKey] || PROVIDER_META.other).color,
+          usd: 0,
+          tokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          count: 0,
+          lastTs: 0
+        };
+      }
+      var mr = out.byModel[mk];
+      mr.usd += ev.usd || 0;
+      mr.tokens += ev.totalTokens || 0;
+      mr.inputTokens += ev.inputTokens || 0;
+      mr.outputTokens += ev.outputTokens || 0;
+      mr.cacheReadTokens += ev.cacheReadTokens || 0;
+      mr.cacheWriteTokens += cwEv;
+      mr.count++;
+      if ((ev.ts || 0) > mr.lastTs) mr.lastTs = ev.ts || 0;
 
       var ck = ev.chatId || 'unknown';
-      if (!out.byChat[ck]) out.byChat[ck] = { chatId: ck, title: ev.chatTitle || 'Chat', usd: 0, tokens: 0, count: 0, rerunUsd: 0 };
+      if (!out.byChat[ck]) out.byChat[ck] = { chatId: ck, title: ev.chatTitle || 'Chat', usd: 0, tokens: 0, count: 0, rerunUsd: 0, lastTs: 0 };
       out.byChat[ck].usd += ev.usd || 0;
       out.byChat[ck].tokens += ev.totalTokens || 0;
       out.byChat[ck].count++;
       if (ev.isRerun) out.byChat[ck].rerunUsd += ev.usd || 0;
+      if ((ev.ts || 0) > out.byChat[ck].lastTs) out.byChat[ck].lastTs = ev.ts || 0;
       if (ev.chatTitle && ev.chatTitle !== 'Chat') out.byChat[ck].title = ev.chatTitle;
+
+      var dk = formatDateYmd(ev.ts);
+      if (!out.byDay[dk]) out.byDay[dk] = { dateKey: dk, usd: 0, count: 0 };
+      out.byDay[dk].usd += ev.usd || 0;
+      out.byDay[dk].count++;
 
       out.matchedEvents.push(ev);
     });
 
+    Object.keys(out.byDay).forEach(function (dk) {
+      if (!out.peakDay || out.byDay[dk].usd > out.peakDay.usd) {
+        out.peakDay = out.byDay[dk];
+      }
+    });
+
     out.matchedEvents.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
     return out;
+  }
+
+  function computeChartBuckets(granularity) {
+    var now = new Date();
+    var buckets = [];
+    var byKey = {};
+    var monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    if (granularity === 'monthly') {
+      for (var mi = 11; mi >= 0; mi--) {
+        var md = new Date(now.getFullYear(), now.getMonth() - mi, 1);
+        var mk = md.getFullYear() + '-' + String(md.getMonth() + 1).padStart(2, '0');
+        var isCur = (mi === 0);
+        var bObj = {
+          key: mk,
+          shortLabel: isCur ? (monthShort[md.getMonth()] + '*') : String(md.getMonth() + 1).padStart(2, '0'),
+          fullLabel: monthShort[md.getMonth()] + ' ' + md.getFullYear() + (isCur ? ' (in progress)' : ''),
+          isCurrent: isCur,
+          totalUsd: 0,
+          count: 0,
+          tokens: 0,
+          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 }
+        };
+        buckets.push(bObj);
+        byKey[mk] = bObj;
+      }
+    } else {
+      for (var di = 13; di >= 0; di--) {
+        var dd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - di);
+        var dk = formatDateYmd(dd.getTime());
+        var isToday = (di === 0);
+        var dObj = {
+          key: dk,
+          shortLabel: isToday ? 'Today*' : String(dd.getDate()).padStart(2, '0'),
+          fullLabel: dk + (isToday ? ' (Today)' : ''),
+          isCurrent: isToday,
+          totalUsd: 0,
+          count: 0,
+          tokens: 0,
+          byProvider: { anthropic: 0, openrouter: 0, google: 0, openai: 0, other: 0 }
+        };
+        buckets.push(dObj);
+        byKey[dk] = dObj;
+      }
+    }
+
+    events.forEach(function (ev) {
+      if (!ev || !ev.ts) return;
+      var k = granularity === 'monthly' ? formatMonthYm(ev.ts) : formatDateYmd(ev.ts);
+      var b = byKey[k];
+      if (!b) return;
+      var pk = classifyEventProvider(ev);
+      b.totalUsd += ev.usd || 0;
+      b.count++;
+      b.tokens += ev.totalTokens || 0;
+      b.byProvider[pk] = (b.byProvider[pk] || 0) + (ev.usd || 0);
+    });
+
+    var capUsd = granularity === 'monthly' ? (cfg.cap30dUsd || 60) : (cfg.cap24hRedUsd || 3.5);
+    var maxUsd = capUsd * 1.18;
+    var overCapCount = 0;
+    buckets.forEach(function (b) {
+      if (b.totalUsd > maxUsd) maxUsd = b.totalUsd * 1.12;
+      if (b.totalUsd > capUsd) overCapCount++;
+    });
+    if (maxUsd <= 0) maxUsd = 1;
+
+    return {
+      buckets: buckets,
+      capUsd: capUsd,
+      maxUsd: maxUsd,
+      overCapCount: overCapCount
+    };
   }
 
   /* Standard (5m) vs Extended (1h) Cache Advisor over rolling 7 days */
@@ -906,14 +1090,22 @@
   }
 
   /* =====================================================================
-     UI: NATIVE "SPENDING" SIDEBAR BUTTON & FULL-PAGE WORKSPACE VIEW
+     UI: NATIVE "SPENDING" SIDEBAR BUTTON & FULL-PAGE DASHBOARD
      ===================================================================== */
+  function escHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   var css = [
-    '#' + RAIL_BTN_ID + ' { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 46px; min-height: 46px; padding: 6px 2px; border-radius: 10px; border: none; background: transparent; color: rgba(255,255,255,0.72); cursor: pointer; transition: background-color 0.14s, color 0.14s; margin: 2px auto; font-family: inherit; }',
+    /* Sidebar button — adapts seamlessly between Expanded (icon + Spending text) and Compact (36x36 icon-only) */
+    '#' + RAIL_BTN_ID + ' { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 52px; min-height: 48px; padding: 6px 2px; border-radius: 10px; border: none; background: transparent; color: rgba(255,255,255,0.72); cursor: pointer; transition: background-color 0.14s, color 0.14s; margin: 2px auto; font-family: inherit; box-sizing: border-box; flex-shrink: 0; }',
     '#' + RAIL_BTN_ID + ':hover { background: rgba(255,255,255,0.16); color: #fff; }',
     '#' + RAIL_BTN_ID + '.active { background: rgba(255,255,255,0.2); color: #fff; }',
+    '#' + RAIL_BTN_ID + '.compact { width: 36px; height: 36px; min-height: 36px; padding: 0; gap: 0; margin: 0 auto; }',
+    '#' + RAIL_BTN_ID + '.compact .tm-um-rail-lbl { display: none !important; }',
+    '#' + RAIL_BTN_ID + '.compact .tm-um-status-dot { top: 4px; right: 4px; width: 6px; height: 6px; }',
     '.tm-um-rail-lbl { font-size: 10px; font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; white-space: nowrap; }',
-    '.tm-um-status-dot { position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 0 1.5px #18181b; }',
+    '.tm-um-status-dot { position: absolute; top: 5px; right: 9px; width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 0 1.5px #18181b; }',
     '.tm-um-status-dot.amber { background: #fbbf24; }',
     '.tm-um-status-dot.red { background: #f87171; animation: tmUmPulse 1.4s infinite; }',
     '@keyframes tmUmPulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.75; } }',
@@ -921,40 +1113,107 @@
     '#' + SOFT_CONFIRM_ID + ' { display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 7px 11px; margin: 0 auto 6px auto; max-width: 820px; border-radius: 9px; background: rgba(127, 29, 29, 0.36); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 11.5px; font-weight: 600; }',
     '#' + SOFT_CONFIRM_ID + '.show { display: flex; }',
 
-    '.tm-um-toast { position: fixed; top: 58px; left: 50%; transform: translateX(-50%) translateY(-10px); z-index: 10050; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px; border-radius: 10px; background: #18181b; border: 1px solid rgba(251,191,36,0.6); color: #f4f4f5; font-size: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.78); opacity: 0; pointer-events: none; transition: opacity 0.25s ease, transform 0.25s ease; max-width: min(520px, 94vw); }',
-    '.tm-um-toast.sev-red { border-color: rgba(248,113,113,0.75); background: #201315; }',
+    '.tm-um-toast { position: fixed; top: 58px; left: 50%; transform: translateX(-50%) translateY(-10px); z-index: 10050; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px; border-radius: 10px; background: #11141c; border: 1px solid rgba(251,191,36,0.6); color: #f4f4f5; font-size: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.82); opacity: 0; pointer-events: none; transition: opacity 0.25s ease, transform 0.25s ease; max-width: min(520px, 94vw); }',
+    '.tm-um-toast.sev-red { border-color: rgba(248,113,113,0.75); background: #1d1115; }',
     '.tm-um-toast.show { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }',
     '.tm-um-toast-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }',
-    '.tm-um-toast-sub { font-size: 11px; color: #d4d4d8; }',
+    '.tm-um-toast-sub { font-size: 11px; color: #9ca3af; }',
     '.tm-um-toast-actions { display: flex; gap: 5px; flex-shrink: 0; }',
-    '.tm-um-mini-btn { padding: 5px 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.2); background: #27272a; color: #f4f4f5; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }',
-    '.tm-um-mini-btn:hover { background: #3f3f46; }',
-    '.tm-um-mini-btn.primary { background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.55); color: #bae6fd; }',
 
-    /* Full-Page Workspace View (sits cleanly beside TypingMind's left sidebar rail like Models / Agents / Settings) */
-    '#' + PAGE_ID + ' { position: fixed; top: 0; right: 0; bottom: 0; left: var(--tm-ws-rail-w, 56px); z-index: 55; background: var(--main-dark-color, #141418); display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; border-left: 1px solid rgba(255,255,255,0.08); }',
+    /* Buttons */
+    '.tm-um-btn { padding: 7px 13px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: #161a24; color: #e5e7eb; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 0.14s, border-color 0.14s; }',
+    '.tm-um-btn:hover { background: #1f2533; border-color: rgba(255,255,255,0.24); }',
+    '.tm-um-btn.blue { background: #3b82f6; border-color: #60a5fa; color: #fff; }',
+    '.tm-um-btn.blue:hover { background: #2563eb; }',
+    '.tm-um-mini-btn { padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.14); background: #161a24; color: #d4d4d8; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 0.14s, border-color 0.14s; }',
+    '.tm-um-mini-btn:hover { background: #222838; color: #fff; }',
+    '.tm-um-mini-btn.primary { background: rgba(59,130,246,0.22); border-color: rgba(96,165,250,0.65); color: #bfdbfe; }',
+
+    /* Full-Page Workspace View — dynamically tracks TypingMind sidebar width via --tm-um-left */
+    '#' + PAGE_ID + ' { position: fixed; top: 0; right: 0; bottom: 0; left: var(--tm-um-left, 56px); z-index: 55; background: #0a0c10; display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f3f4f6; border-left: 1px solid rgba(255,255,255,0.08); }',
     '@media (max-width: 767px) { #' + PAGE_ID + ' { left: 0 !important; z-index: 10070; border-left: none; } }',
     '.tm-um-shell { width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }',
-    '.tm-um-head { padding: 14px 22px; background: rgba(0,0,0,0.24); border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
-    '.tm-um-tabs { display: flex; gap: 6px; padding: 10px 22px; background: rgba(0,0,0,0.16); border-bottom: 1px solid rgba(255,255,255,0.08); flex-wrap: wrap; align-items: center; justify-content: space-between; }',
-    '.tm-um-tab { padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: #1e1e24; color: #d4d4d8; font-size: 12px; font-weight: 600; cursor: pointer; }',
-    '.tm-um-tab.active { background: rgba(16,185,129,0.22); border-color: rgba(52,211,153,0.6); color: #a7f3d0; }',
-    '.tm-um-body { flex: 1 1 auto; overflow-y: auto; padding: 18px 22px; }',
-    '.tm-um-inner { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }',
-    '.tm-um-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }',
-    '.tm-um-two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; align-items: start; }',
-    '.tm-um-card { background: #1a1a21; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 5px; }',
-    '.tm-um-card-lbl { font-size: 10.5px; color: #a1a1aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }',
-    '.tm-um-card-val { font-size: 22px; font-weight: 800; color: #f4f4f5; font-variant-numeric: tabular-nums; }',
-    '.tm-um-card-sub { font-size: 11px; color: #a1a1aa; }',
-    '.tm-um-bar-bg { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 4px; }',
-    '.tm-um-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #34d399, #38bdf8); }',
-    '.tm-um-bar-fill.amber { background: #fbbf24; }',
-    '.tm-um-bar-fill.red { background: #f87171; }',
-    '.tm-um-advisor { background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #e0f2fe; line-height: 1.5; }',
-    '.tm-um-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); font-size: 12px; flex-wrap: wrap; }',
-    '.tm-um-input { background: #0e0e12; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 6px 9px; font-size: 12px; width: 100%; box-sizing: border-box; }',
-    '.tm-um-set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }'
+    '.tm-um-body { flex: 1 1 auto; overflow-y: auto; padding: 24px 28px 36px; }',
+    '@media (max-width: 767px) { .tm-um-body { padding: 14px 14px 28px; } }',
+    '.tm-um-inner { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }',
+
+    /* Editorial Top Header (mirrors tracker aesthetic) */
+    '.tm-um-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-bottom: 4px; }',
+    '.tm-um-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #71717a; margin-bottom: 4px; }',
+    '.tm-um-title { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; line-height: 1.15; margin: 0; }',
+    '.tm-um-subtitle { font-size: 12.5px; color: #9ca3af; margin-top: 5px; line-height: 1.4; }',
+    '.tm-um-hero-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }',
+
+    /* Sub-Nav Bar */
+    '.tm-um-navrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08); }',
+    '.tm-um-tabs { display: flex; gap: 6px; flex-wrap: wrap; }',
+    '.tm-um-tab { padding: 6px 13px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: #11141c; color: #9ca3af; font-size: 12.5px; font-weight: 600; cursor: pointer; }',
+    '.tm-um-tab:hover { color: #f3f4f6; background: #181c27; }',
+    '.tm-um-tab.active { background: rgba(59,130,246,0.18); border-color: rgba(96,165,250,0.6); color: #dbeafe; }',
+
+    /* KPI Row */
+    '.tm-um-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 12px; }',
+    '.tm-um-kpi { background: #11141c; border: 1px solid #1e2330; border-radius: 12px; padding: 15px 17px; display: flex; flex-direction: column; gap: 6px; }',
+    '.tm-um-kpi-lbl { font-size: 12px; color: #9ca3af; font-weight: 500; }',
+    '.tm-um-kpi-val { font-size: 26px; font-weight: 800; color: #ffffff; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }',
+    '.tm-um-kpi-val.blue { color: #60a5fa; }',
+    '.tm-um-kpi-val.amber { color: #fbbf24; }',
+    '.tm-um-kpi-val.emerald { color: #34d399; }',
+    '.tm-um-kpi-sub { font-size: 11.5px; color: #71717a; line-height: 1.35; }',
+
+    /* Two-column Dashboard Panels */
+    '.tm-um-split-mid { display: grid; grid-template-columns: minmax(310px, 0.92fr) minmax(360px, 1.25fr); gap: 14px; align-items: stretch; }',
+    '.tm-um-split-bot { display: grid; grid-template-columns: minmax(340px, 1.18fr) minmax(300px, 0.92fr); gap: 14px; align-items: start; }',
+    '@media (max-width: 960px) { .tm-um-split-mid, .tm-um-split-bot { grid-template-columns: 1fr; } }',
+
+    '.tm-um-panel { background: #11141c; border: 1px solid #1e2330; border-radius: 12px; padding: 17px 19px; display: flex; flex-direction: column; gap: 12px; }',
+    '.tm-um-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+    '.tm-um-panel-title { font-size: 15px; font-weight: 700; color: #ffffff; line-height: 1.25; }',
+    '.tm-um-panel-sub { font-size: 12px; color: #71717a; margin-top: 2px; }',
+
+    /* Interactive Cap Sliders & Pace Bars */
+    '.tm-um-slider-row { display: flex; flex-direction: column; gap: 5px; }',
+    '.tm-um-slider-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; color: #d1d5db; }',
+    '.tm-um-slider { width: 100%; accent-color: #3b82f6; cursor: pointer; height: 5px; }',
+    '.tm-um-pace-block { display: flex; flex-direction: column; gap: 5px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); }',
+    '.tm-um-pace-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; gap: 8px; flex-wrap: wrap; }',
+    '.tm-um-pace-foot { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; color: #71717a; gap: 8px; flex-wrap: wrap; }',
+    '.tm-um-bar-bg { height: 8px; border-radius: 999px; background: #1c202c; overflow: hidden; }',
+    '.tm-um-bar-fill { height: 100%; border-radius: 999px; background: #3b82f6; transition: width 0.2s ease; }',
+    '.tm-um-bar-fill.amber { background: #f59e0b; }',
+    '.tm-um-bar-fill.red { background: #ef4444; }',
+
+    /* Stacked Provider Bar Chart */
+    '.tm-um-legend { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; font-size: 11.5px; color: #9ca3af; }',
+    '.tm-um-legend-item { display: inline-flex; align-items: center; gap: 5px; }',
+    '.tm-um-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex-shrink: 0; }',
+    '.tm-um-dot.round { border-radius: 999px; }',
+    '.tm-um-chart-wrap { position: relative; display: flex; gap: 10px; height: 196px; padding-top: 14px; padding-bottom: 22px; box-sizing: border-box; user-select: none; }',
+    '.tm-um-chart-yaxis { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; font-size: 10.5px; color: #6b7280; padding-bottom: 2px; min-width: 46px; font-variant-numeric: tabular-nums; }',
+    '.tm-um-chart-plot { position: relative; flex: 1 1 auto; display: flex; align-items: flex-end; gap: 6px; border-bottom: 1px solid #1e2330; padding: 0 4px; }',
+    '.tm-um-chart-capline { position: absolute; left: 0; right: 0; border-top: 1.5px dashed rgba(239,68,68,0.75); pointer-events: none; z-index: 3; }',
+    '.tm-um-chart-caplbl { position: absolute; right: 2px; top: -15px; font-size: 10px; font-weight: 700; color: #f87171; background: rgba(17,20,28,0.88); padding: 0 4px; border-radius: 4px; }',
+    '.tm-um-bar-col { flex: 1 1 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; position: relative; cursor: pointer; border-radius: 5px 5px 0 0; transition: background-color 0.12s; }',
+    '.tm-um-bar-col:hover { background: rgba(255,255,255,0.04); }',
+    '.tm-um-bar-col.selected { background: rgba(59,130,246,0.14); }',
+    '.tm-um-bar-stack { width: 72%; max-width: 30px; min-width: 8px; display: flex; flex-direction: column-reverse; border-radius: 4px 4px 0 0; overflow: hidden; z-index: 2; }',
+    '.tm-um-bar-xlbl { position: absolute; bottom: -20px; font-size: 10px; color: #71717a; white-space: nowrap; font-variant-numeric: tabular-nums; }',
+    '.tm-um-bar-col.selected .tm-um-bar-xlbl, .tm-um-bar-col.current .tm-um-bar-xlbl { color: #e5e7eb; font-weight: 700; }',
+    '.tm-um-chart-inspect { background: #0d1017; border: 1px solid #1e2330; border-radius: 8px; padding: 9px 12px; font-size: 12px; color: #d1d5db; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }',
+
+    /* Provider / Model Sub-Cards (2-col grid matching screenshot) */
+    '.tm-um-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }',
+    '.tm-um-subcard { background: #0d1017; border: 1px solid #1e2330; border-radius: 10px; padding: 12px 13px; display: flex; flex-direction: column; gap: 7px; }',
+    '.tm-um-subcard-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #f3f4f6; }',
+    '.tm-um-subcard-desc { font-size: 11.5px; color: #9ca3af; line-height: 1.4; }',
+    '.tm-um-subcard-foot { display: flex; justify-content: space-between; font-size: 11px; color: #6b7280; margin-top: 2px; }',
+
+    /* Token Split Stacked Visual Bar */
+    '.tm-um-tok-bar { height: 9px; border-radius: 999px; background: #1c202c; display: flex; overflow: hidden; }',
+    '.tm-um-advisor { background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.32); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #dbeafe; line-height: 1.5; }',
+    '.tm-um-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-radius: 9px; background: #0d1017; border: 1px solid #1e2330; font-size: 12.5px; flex-wrap: wrap; }',
+    '.tm-um-input { background: #0a0c10; color: #f4f4f5; border: 1px solid #272d3d; border-radius: 7px; padding: 7px 10px; font-size: 12.5px; width: 100%; box-sizing: border-box; }',
+    '.tm-um-set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }'
   ].join('\n');
 
   function ensureStyle() {
@@ -974,11 +1233,108 @@
     return 'ok';
   }
 
+  /* =====================================================================
+     DYNAMIC SIDEBAR WIDTH & COMPACT-MODE TRACKING
+     ===================================================================== */
+  function computeWorkspaceLeftPx() {
+    if (window.innerWidth < 768) return 0;
+    var left = 50;
+    var wsBar = document.querySelector('[data-element-id="workspace-bar"]');
+    if (wsBar) {
+      var wr = wsBar.getBoundingClientRect();
+      if (wr && wr.right > 20 && wr.right < 140) left = Math.round(wr.right);
+    }
+    var mainEl = document.querySelector('main');
+    if (mainEl) {
+      var mr = mainEl.getBoundingClientRect();
+      if (mr && mr.left >= left && mr.left < window.innerWidth * 0.65) {
+        left = Math.round(mr.left);
+      }
+    }
+    var navSide = document.querySelector('[data-element-id="nav-sidebar-container"]');
+    if (navSide) {
+      var st = window.getComputedStyle(navSide);
+      var sr = navSide.getBoundingClientRect();
+      if (st.display !== 'none' && parseFloat(st.opacity || '1') > 0.1 && sr.right > left && sr.right < window.innerWidth * 0.65) {
+        left = Math.round(sr.right);
+      }
+    }
+    return left;
+  }
+
+  function syncPageLeftPosition() {
+    var pg = document.getElementById(PAGE_ID);
+    if (!pg) return;
+    var leftPx = computeWorkspaceLeftPx();
+    document.documentElement.style.setProperty('--tm-um-left', leftPx + 'px');
+  }
+
+  function startSmoothLeftTrack(durationMs) {
+    if (!document.getElementById(PAGE_ID)) return;
+    if (sidebarTrackRaf) cancelAnimationFrame(sidebarTrackRaf);
+    var endAt = Date.now() + (durationMs || 420);
+    function tick() {
+      if (!document.getElementById(PAGE_ID)) { sidebarTrackRaf = 0; return; }
+      syncPageLeftPosition();
+      if (Date.now() < endAt) {
+        sidebarTrackRaf = requestAnimationFrame(tick);
+      } else {
+        sidebarTrackRaf = 0;
+      }
+    }
+    sidebarTrackRaf = requestAnimationFrame(tick);
+  }
+
+  function attachPageLayoutObservers() {
+    detachPageLayoutObservers();
+    syncPageLeftPosition();
+    if (typeof ResizeObserver === 'function') {
+      pageLayoutRO = new ResizeObserver(function () { syncPageLeftPosition(); });
+      var mainEl = document.querySelector('main');
+      var navSide = document.querySelector('[data-element-id="nav-sidebar-container"]');
+      var wsBar = document.querySelector('[data-element-id="workspace-bar"]');
+      if (mainEl) pageLayoutRO.observe(mainEl);
+      if (navSide) pageLayoutRO.observe(navSide);
+      if (wsBar) pageLayoutRO.observe(wsBar);
+    }
+    window.addEventListener('resize', syncPageLeftPosition);
+  }
+
+  function detachPageLayoutObservers() {
+    if (pageLayoutRO) {
+      try { pageLayoutRO.disconnect(); } catch (e) {}
+      pageLayoutRO = null;
+    }
+    if (sidebarTrackRaf) {
+      cancelAnimationFrame(sidebarTrackRaf);
+      sidebarTrackRaf = 0;
+    }
+    window.removeEventListener('resize', syncPageLeftPosition);
+  }
+
   function closeSpendingPage() {
     var pg = document.getElementById(PAGE_ID);
     if (pg) pg.remove();
+    detachPageLayoutObservers();
     var btn = document.getElementById(RAIL_BTN_ID);
     if (btn) btn.classList.remove('active');
+  }
+
+  function syncRailButtonCompactMode(btn, wsBar, refBtn) {
+    if (!btn) return;
+    var isCompact = false;
+    var sibling = refBtn || (wsBar && wsBar.querySelector('[data-element-id="workspace-tab-models"], [data-element-id="workspace-tab-agents"], [data-element-id="workspace-tab-settings"]'));
+    if (sibling) {
+      var sr = sibling.getBoundingClientRect();
+      var txt = (sibling.innerText || '').trim();
+      if ((sr.height > 0 && sr.height <= 42) || !txt) {
+        isCompact = true;
+      }
+    } else if (wsBar) {
+      var wr = wsBar.getBoundingClientRect();
+      if (wr.width > 0 && wr.width <= 54) isCompact = true;
+    }
+    btn.classList.toggle('compact', isCompact);
   }
 
   function mountLeftSidebarButton() {
@@ -1013,6 +1369,17 @@
       }
     } else if (btn.parentElement !== wsBar) {
       wsBar.appendChild(btn);
+    }
+
+    syncRailButtonCompactMode(btn, wsBar, modelsBtn);
+
+    if (!wsBarRO && typeof ResizeObserver === 'function') {
+      wsBarRO = new ResizeObserver(function () {
+        var b = document.getElementById(RAIL_BTN_ID);
+        var wb = document.querySelector('[data-element-id="workspace-bar"]');
+        if (b && wb) syncRailButtonCompactMode(b, wb, null);
+      });
+      wsBarRO.observe(wsBar);
     }
 
     if (document.getElementById(PAGE_ID)) btn.classList.add('active');
@@ -1075,19 +1442,78 @@
     updateSoftConfirmBanner(s24.usd);
   }
 
-  /* Track Regenerate clicks for Rerun tagging + close Spending page automatically when clicking other left-rail tabs */
+  /* Track Regenerate clicks + ONLY close Spending page on real navigation tabs (NEVER when toggling sidebar open/close!) */
+  var CLOSE_ON_TAB_IDS = {
+    'workspace-tab-chat': 1,
+    'workspace-tab-chats': 1,
+    'workspace-tab-agents': 1,
+    'workspace-tab-prompts': 1,
+    'workspace-tab-plugins': 1,
+    'workspace-tab-models': 1,
+    'workspace-tab-kb': 1,
+    'workspace-tab-knowledge': 1,
+    'workspace-tab-teams': 1,
+    'workspace-tab-settings': 1,
+    'new-chat-button-in-side-bar': 1
+  };
+  var SIDEBAR_TOGGLE_IDS = {
+    'sidebar-close-button': 1,
+    'workspace-logo-button-compact': 1,
+    'workspace-logo-button': 1,
+    'open-sidebar-button': 1
+  };
+
   document.addEventListener('click', function (e) {
     if (!moduleEnabled) return;
-    var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+    var btn = e.target && e.target.closest ? e.target.closest('button, a') : null;
     if (!btn) return;
-    if (btn.id !== RAIL_BTN_ID && btn.closest('[data-element-id="workspace-bar"], [data-element-id="nav-container"]')) {
-      closeSpendingPage();
-      return;
+    var did = (btn.getAttribute('data-element-id') || '').trim();
+
+    if (btn.id !== RAIL_BTN_ID && document.getElementById(PAGE_ID)) {
+      if (SIDEBAR_TOGGLE_IDS[did]) {
+        /* Sidebar is opening or closing — keep Spending open and smoothly slide it to match! */
+        startSmoothLeftTrack(420);
+        setTimeout(function () {
+          var rb = document.getElementById(RAIL_BTN_ID);
+          var wb = document.querySelector('[data-element-id="workspace-bar"]');
+          if (rb && wb) syncRailButtonCompactMode(rb, wb, null);
+        }, 120);
+        return;
+      }
+      if (CLOSE_ON_TAB_IDS[did] || (did.indexOf('workspace-tab-') === 0 && did !== 'workspace-tab-search-chats')) {
+        closeSpendingPage();
+        return;
+      }
+      /* Clicking an actual chat item in the sidebar list navigates to that chat -> close Spending */
+      if (btn.closest('[data-element-id="sidebar-middle-part"]')) {
+        var href = btn.getAttribute('href') || '';
+        if (href.indexOf('#chat=') !== -1 || btn.getAttribute('data-chat-id') || did.indexOf('chat-item') !== -1) {
+          closeSpendingPage();
+          return;
+        }
+      }
+      /* Any other click inside the left workspace rail or sidebar (e.g. collapse/expand/compact toggle) keeps Spending open & smoothly tracks its edge */
+      if (btn.closest('[data-element-id="workspace-bar"], [data-element-id="nav-container"]')) {
+        startSmoothLeftTrack(420);
+        setTimeout(function () {
+          var rb2 = document.getElementById(RAIL_BTN_ID);
+          var wb2 = document.querySelector('[data-element-id="workspace-bar"]');
+          if (rb2 && wb2) syncRailButtonCompactMode(rb2, wb2, null);
+        }, 120);
+        return;
+      }
+    } else if (SIDEBAR_TOGGLE_IDS[did]) {
+      setTimeout(function () {
+        var rb = document.getElementById(RAIL_BTN_ID);
+        var wb = document.querySelector('[data-element-id="workspace-bar"]');
+        if (rb && wb) syncRailButtonCompactMode(rb, wb, null);
+      }, 120);
     }
+
     if (btn.closest('[data-tm-ui="1"]')) return;
     var label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '') + ' ' + (btn.textContent || '')).toLowerCase();
-    var did = (btn.getAttribute('data-element-id') || '').toLowerCase();
-    if (did.indexOf('regenerate') !== -1 || /\b(?:regenerate|retry)\b/.test(label)) {
+    var lowDid = did.toLowerCase();
+    if (lowDid.indexOf('regenerate') !== -1 || /\b(?:regenerate|retry)\b/.test(label)) {
       lastRegenClickAt = Date.now();
     }
   }, true);
@@ -1099,13 +1525,14 @@
   });
 
   /* =====================================================================
-     FULL-PAGE SPENDING VIEW
+     FULL-PAGE SPENDING DASHBOARD (High-Contrast Tracker Layout)
      ===================================================================== */
   function openDashboardModal(initialTab) {
     if (initialTab) activeDashboardTab = initialTab;
     ensureStyle();
     renderDashboardModal();
-    /* Only run full all-chats scan when user actually opens the Spending page! */
+    attachPageLayoutObservers();
+    /* Full all-chats scan runs lazily ONLY when you open Spending! */
     syncAllChatsFromIDB(false, function () {
       if (document.getElementById(PAGE_ID)) renderDashboardModal();
     });
@@ -1117,53 +1544,62 @@
   }
 
   function renderDashboardModal() {
-    var wsBar = document.querySelector('[data-element-id="workspace-bar"]');
-    if (wsBar && window.innerWidth >= 768) {
-      var wr = wsBar.getBoundingClientRect();
-      if (wr && wr.right > 20 && wr.right < 140) {
-        document.documentElement.style.setProperty('--tm-ws-rail-w', Math.round(wr.right) + 'px');
-      }
-    }
-
     var page = document.getElementById(PAGE_ID);
+    var prevScrollTop = 0;
     if (!page) {
       page = document.createElement('div');
       page.id = PAGE_ID;
       markUI(page);
       document.body.appendChild(page);
+    } else {
+      var prevBody = page.querySelector('.tm-um-body');
+      if (prevBody) prevScrollTop = prevBody.scrollTop || 0;
     }
+    syncPageLeftPosition();
+
     var railBtn = document.getElementById(RAIL_BTN_ID);
     if (railBtn) railBtn.classList.add('active');
 
     var rangeMsMap = { '15m': 15 * 60000, '24h': 24 * 3600000, '7d': 7 * 86400000, '30d': 30 * 86400000, 'all': 0 };
+    var rangeLabelMap = { '15m': '15m', '24h': '24h', '7d': '7d', '30d': '30d', 'all': 'All Time' };
     var summary = computeRollingSummary(rangeMsMap[activeRange] || 0);
     var s15 = computeRollingSummary(15 * 60000);
     var s24 = computeRollingSummary(24 * 3600000);
     var s7d = computeRollingSummary(7 * 86400000);
     var s30d = computeRollingSummary(30 * 86400000);
+    var sAll = computeRollingSummary(0);
     var advisor = computeCacheAdvisor7d();
 
     var shell = document.createElement('div');
     shell.className = 'tm-um-shell';
 
-    /* Header */
-    var head = document.createElement('div');
-    head.className = 'tm-um-head';
-    var hLeft = document.createElement('div');
-    hLeft.innerHTML =
-      '<strong style="font-size:17px;">💰 Spending &amp; API Usage</strong>' +
-      '<div style="font-size:11.5px;color:#a1a1aa;">Display: ' +
-      (cfg.currencyMode === 'AUD'
-        ? (cfg.currencyCode + ' Landed (FX ' + cfg.fxRate + ' · GST ' + cfg.gstPct + '% · Fee ' + cfg.cardFeePct + '%)')
-        : 'USD Raw') + '</div>';
+    var bodyScroll = document.createElement('div');
+    bodyScroll.className = 'tm-um-body';
+    var inner = document.createElement('div');
+    inner.className = 'tm-um-inner';
+    bodyScroll.appendChild(inner);
 
-    var hRight = document.createElement('div');
-    hRight.style.cssText = 'display:flex;gap:7px;align-items:center;flex-wrap:wrap;';
+    /* 1. Editorial Hero Header */
+    var hero = document.createElement('div');
+    hero.className = 'tm-um-hero';
+    var heroLeft = document.createElement('div');
+    var totalChatsTracked = Object.keys(sAll.byChat).length;
+    heroLeft.innerHTML =
+      '<div class="tm-um-eyebrow">TYPINGMIND · CLAUDE API · OPENROUTER</div>' +
+      '<h1 class="tm-um-title">API Spend &amp; Token Budget Tracker</h1>' +
+      '<div class="tm-um-subtitle">' +
+      (cfg.currencyMode === 'AUD'
+        ? ('Landed AUD active (FX ' + cfg.fxRate + ' · GST ' + cfg.gstPct + '% · Card Fee ' + cfg.cardFeePct + '%)')
+        : 'Raw USD display active') +
+      ' · ' + sAll.count + ' tracked replies across ' + totalChatsTracked + ' threads.</div>';
+
+    var heroRight = document.createElement('div');
+    heroRight.className = 'tm-um-hero-actions';
 
     var currToggle = document.createElement('button');
     currToggle.type = 'button';
-    currToggle.className = 'tm-um-mini-btn primary';
-    currToggle.textContent = cfg.currencyMode === 'AUD' ? '🇦🇺 AUD (Landed)' : '🇺🇸 USD';
+    currToggle.className = 'tm-um-btn blue';
+    currToggle.textContent = cfg.currencyMode === 'AUD' ? '🇦🇺 AUD Landed' : '🇺🇸 USD Raw';
     currToggle.onclick = function () {
       cfg.currencyMode = cfg.currencyMode === 'AUD' ? 'USD' : 'AUD';
       saveCfg();
@@ -1173,8 +1609,8 @@
 
     var syncBtn = document.createElement('button');
     syncBtn.type = 'button';
-    syncBtn.className = 'tm-um-mini-btn';
-    syncBtn.textContent = '↻ Rescan All Chats';
+    syncBtn.className = 'tm-um-btn';
+    syncBtn.textContent = '↻ Rescan Chats';
     syncBtn.onclick = function () {
       syncBtn.textContent = '⏳ Scanning...';
       syncAllChatsFromIDB(true, function () {
@@ -1188,27 +1624,27 @@
 
     var closeB = document.createElement('button');
     closeB.type = 'button';
-    closeB.className = 'tm-um-mini-btn';
+    closeB.className = 'tm-um-btn';
     closeB.textContent = '← Back to Chat';
     closeB.onclick = function () { closeSpendingPage(); };
 
-    hRight.appendChild(currToggle);
-    hRight.appendChild(syncBtn);
-    hRight.appendChild(closeB);
-    head.appendChild(hLeft);
-    head.appendChild(hRight);
-    shell.appendChild(head);
+    heroRight.appendChild(currToggle);
+    heroRight.appendChild(syncBtn);
+    heroRight.appendChild(closeB);
+    hero.appendChild(heroLeft);
+    hero.appendChild(heroRight);
+    inner.appendChild(hero);
 
-    /* Nav Tabs + Rolling Range Selector */
-    var tabsBar = document.createElement('div');
-    tabsBar.className = 'tm-um-tabs';
+    /* 2. Sub-Navigation Tabs + Timeframe Selector */
+    var navRow = document.createElement('div');
+    navRow.className = 'tm-um-navrow';
     var leftTabs = document.createElement('div');
-    leftTabs.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+    leftTabs.className = 'tm-um-tabs';
     [
-      { id: 'overview', label: '📊 Overview' },
-      { id: 'threads', label: '🔥 Top Threads' },
-      { id: 'log', label: '🧾 Recent Log' },
-      { id: 'settings', label: '⚙️ Caps, Currency & Sync' }
+      { id: 'overview', label: 'Overview' },
+      { id: 'threads', label: 'Top Threads (' + Object.keys(summary.byChat).length + ')' },
+      { id: 'log', label: 'Recent Log' },
+      { id: 'settings', label: 'Settings & Sync' }
     ].forEach(function (tb) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -1217,14 +1653,14 @@
       b.onclick = function () { activeDashboardTab = tb.id; renderDashboardModal(); };
       leftTabs.appendChild(b);
     });
-    tabsBar.appendChild(leftTabs);
+    navRow.appendChild(leftTabs);
 
     if (activeDashboardTab !== 'settings') {
       var rightRanges = document.createElement('div');
-      rightRanges.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+      rightRanges.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
       [
         { id: '15m', label: '15m' },
-        { id: '24h', label: 'Rolling 24h' },
+        { id: '24h', label: '24h' },
         { id: '7d', label: '7d' },
         { id: '30d', label: '30d' },
         { id: 'all', label: 'All' }
@@ -1236,137 +1672,524 @@
         rb.onclick = function () { activeRange = rg.id; renderDashboardModal(); };
         rightRanges.appendChild(rb);
       });
-      tabsBar.appendChild(rightRanges);
+      navRow.appendChild(rightRanges);
     }
-    shell.appendChild(tabsBar);
+    inner.appendChild(navRow);
 
-    /* Body */
-    var bodyScroll = document.createElement('div');
-    bodyScroll.className = 'tm-um-body';
-    var body = document.createElement('div');
-    body.className = 'tm-um-inner';
-    bodyScroll.appendChild(body);
-
+    /* =================================================================
+       TAB 1: OVERVIEW (Mirrors Tracker Layout)
+       ================================================================= */
     if (activeDashboardTab === 'overview') {
       var rerunPct = summary.usd > 0 ? Math.round((summary.rerunUsd / summary.usd) * 100) : 0;
       var cacheTotalPrompt = summary.inputTokens + summary.cacheReadTokens + summary.cacheWrite5mTokens + summary.cacheWrite1hTokens;
       var cacheHitPct = cacheTotalPrompt > 0 ? Math.round((summary.cacheReadTokens / cacheTotalPrompt) * 100) : 0;
+      var activeDays30 = Math.max(1, Object.keys(s30d.byDay).length);
+      var avgDaily30Usd = s30d.usd / 30;
+      var peakDay = summary.peakDay || s30d.peakDay || sAll.peakDay;
 
-      /* Top KPI Cards */
+      /* Row 1: 4 High-Contrast KPI Cards */
       var kpiGrid = document.createElement('div');
-      kpiGrid.className = 'tm-um-grid';
+      kpiGrid.className = 'tm-um-kpi-grid';
       kpiGrid.innerHTML =
-        '<div class="tm-um-card"><div class="tm-um-card-lbl">Spend (' + activeRange.toUpperCase() + ')</div><div class="tm-um-card-val">' + fmtMoneyPrimary(summary.usd) + '</div><div class="tm-um-card-sub">' + fmtUsd(summary.usd) + ' USD · ' + summary.count + ' replies</div></div>' +
-        '<div class="tm-um-card"><div class="tm-um-card-lbl">15-Min Burn Rate</div><div class="tm-um-card-val">' + fmtMoneyPrimary(s15.usd) + '</div><div class="tm-um-card-sub">' + fmtTokens(s15.nonCachedTokens) + ' non-cached · Cap ' + fmtMoneyPrimary(cfg.burn15mUsd) + '</div></div>' +
-        '<div class="tm-um-card"><div class="tm-um-card-lbl">Rerun / Branch Spend</div><div class="tm-um-card-val">' + rerunPct + '%</div><div class="tm-um-card-sub">' + fmtMoneyPrimary(summary.rerunUsd) + ' (' + summary.rerunCount + ' reruns)</div></div>' +
-        '<div class="tm-um-card"><div class="tm-um-card-lbl">Cache Hit &amp; Savings</div><div class="tm-um-card-val">' + cacheHitPct + '%</div><div class="tm-um-card-sub">Saved ~' + fmtMoneyPrimary(summary.cacheSavingsUsd) + ' via cache reads</div></div>';
-      body.appendChild(kpiGrid);
+        '<div class="tm-um-kpi">' +
+          '<div class="tm-um-kpi-lbl">API Spend (' + rangeLabelMap[activeRange] + ')</div>' +
+          '<div class="tm-um-kpi-val">' + fmtMoneyPrimary(summary.usd) + '</div>' +
+          '<div class="tm-um-kpi-sub">' + fmtUsd(summary.usd) + ' USD · ' + summary.count + ' replies · ' + fmtTokens(summary.totalTokens) + ' tok</div>' +
+        '</div>' +
+        '<div class="tm-um-kpi">' +
+          '<div class="tm-um-kpi-lbl">Rolling 30d Pace</div>' +
+          '<div class="tm-um-kpi-val blue">' + fmtMoneyPrimary(s30d.usd) + '</div>' +
+          '<div class="tm-um-kpi-sub">24h: ' + fmtMoneyPrimary(s24.usd) + ' · Avg ' + fmtMoneyPrimary(avgDaily30Usd) + '/day (' + activeDays30 + ' active d)</div>' +
+        '</div>' +
+        '<div class="tm-um-kpi">' +
+          '<div class="tm-um-kpi-lbl">Reruns &amp; Cache Savings</div>' +
+          '<div class="tm-um-kpi-val">' + rerunPct + '% <span style="font-size:14px;font-weight:600;color:#9ca3af;">reruns</span></div>' +
+          '<div class="tm-um-kpi-sub">' + fmtMoneyPrimary(summary.rerunUsd) + ' reruns · ' + cacheHitPct + '% cache hit (saved ~' + fmtMoneyPrimary(summary.cacheSavingsUsd) + ')</div>' +
+        '</div>' +
+        '<div class="tm-um-kpi">' +
+          '<div class="tm-um-kpi-lbl">Peak Usage Day</div>' +
+          '<div class="tm-um-kpi-val amber">' + (peakDay ? fmtMoneyPrimary(peakDay.usd) : fmtMoneyPrimary(0)) + '</div>' +
+          '<div class="tm-um-kpi-sub">' + (peakDay ? (peakDay.dateKey + ' (' + peakDay.count + ' replies)') : 'No data yet') + ' · 15m burn: ' + fmtMoneyPrimary(s15.usd) + '</div>' +
+        '</div>';
+      inner.appendChild(kpiGrid);
 
-      /* Rolling Budget Pace Bars */
-      var paceCard = document.createElement('div');
-      paceCard.className = 'tm-um-card';
-      paceCard.innerHTML = '<div class="tm-um-card-lbl" style="margin-bottom:4px;">Rolling Budget Caps</div>';
-      [
-        { lbl: 'Rolling 24h', cur: s24.usd, warn: cfg.cap24hAmberUsd, max: cfg.cap24hRedUsd },
-        { lbl: 'Rolling 7d', cur: s7d.usd, warn: cfg.cap7dUsd * 0.75, max: cfg.cap7dUsd },
-        { lbl: 'Rolling 30d', cur: s30d.usd, warn: cfg.cap30dUsd * 0.8, max: cfg.cap30dUsd }
-      ].forEach(function (bar) {
-        var pct = bar.max > 0 ? Math.min(100, Math.round((bar.cur / bar.max) * 100)) : 0;
-        var cls = bar.cur >= bar.max ? 'red' : (bar.cur >= bar.warn ? 'amber' : '');
-        var r = document.createElement('div');
-        r.style.marginBottom = '6px';
-        r.innerHTML =
-          '<div style="display:flex;justify-content:space-between;font-size:11.5px;"><span><strong>' + bar.lbl + '</strong></span><span>' + fmtMoneyWithSub(bar.cur) + ' / ' + fmtMoneyPrimary(bar.max) + ' (' + pct + '%)</span></div>' +
-          '<div class="tm-um-bar-bg"><div class="tm-um-bar-fill ' + cls + '" style="width:' + pct + '%;"></div></div>';
-        paceCard.appendChild(r);
-      });
-      body.appendChild(paceCard);
+      /* Row 2: Two-Column Mid Section (Left: Budget & Pace Sliders | Right: Stacked Provider Bar Chart) */
+      var midGrid = document.createElement('div');
+      midGrid.className = 'tm-um-split-mid';
 
-      /* OpenRouter Live Balance Card (if configured) */
-      if (cfg.orSyncEnabled && cfg.orApiKey && orLiveData) {
-        var orCard = document.createElement('div');
-        orCard.className = 'tm-um-card';
-        orCard.style.borderColor = 'rgba(200,255,0,0.35)';
-        if (orLiveData.error) {
-          orCard.innerHTML = '<div class="tm-um-card-lbl" style="color:#c8ff00;">OpenRouter Live Key Sync</div><div class="tm-um-card-sub" style="color:#fca5a5;">Error: ' + orLiveData.error + '</div>';
-        } else {
-          orCard.innerHTML =
-            '<div class="tm-um-card-lbl" style="color:#c8ff00;">OpenRouter Live Account Sync (Desktop + Mobile Combined)</div>' +
-            '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-top:3px;">' +
-            '<span>Today: <strong>' + fmtMoneyPrimary(orLiveData.usageDaily) + '</strong></span>' +
-            '<span>Weekly: <strong>' + fmtMoneyPrimary(orLiveData.usageWeekly) + '</strong></span>' +
-            '<span>Monthly: <strong>' + fmtMoneyPrimary(orLiveData.usageMonthly) + '</strong></span>' +
-            (orLiveData.limitRemaining !== null ? ('<span>Remaining: <strong style="color:#6ee7b7;">' + fmtMoneyPrimary(orLiveData.limitRemaining) + '</strong></span>') : '') +
-            '</div>';
-        }
-        body.appendChild(orCard);
+      /* LEFT PANEL: Rolling Budget & Pace (with interactive sliders + AUD Landed toggle!) */
+      var pacePanel = document.createElement('div');
+      pacePanel.className = 'tm-um-panel';
+      var paceHead = document.createElement('div');
+      paceHead.className = 'tm-um-panel-head';
+      paceHead.innerHTML = '<div><div class="tm-um-panel-title">Rolling Budget &amp; Pace</div><div class="tm-um-panel-sub">Claude API + OpenRouter live rolling windows</div></div>';
+      pacePanel.appendChild(paceHead);
+
+      function addCapSlider(label, cfgKey, minVal, maxVal, stepVal, suffix) {
+        var wrap = document.createElement('div');
+        wrap.className = 'tm-um-slider-row';
+        var top = document.createElement('div');
+        top.className = 'tm-um-slider-top';
+        var lblSpan = document.createElement('span');
+        lblSpan.textContent = label;
+        var valStrong = document.createElement('strong');
+        valStrong.style.color = '#ffffff';
+        valStrong.textContent = fmtMoneyPrimary(cfg[cfgKey]) + suffix + (cfg.currencyMode === 'AUD' ? (' (' + fmtUsd(cfg[cfgKey]) + ')') : '');
+        top.appendChild(lblSpan);
+        top.appendChild(valStrong);
+
+        var slider = document.createElement('input');
+        slider.type = 'range';
+        slider.className = 'tm-um-slider';
+        slider.min = String(minVal);
+        slider.max = String(maxVal);
+        slider.step = String(stepVal);
+        slider.value = String(cfg[cfgKey]);
+        slider.oninput = function () {
+          var v = parseFloat(slider.value) || minVal;
+          cfg[cfgKey] = v;
+          valStrong.textContent = fmtMoneyPrimary(v) + suffix + (cfg.currencyMode === 'AUD' ? (' (' + fmtUsd(v) + ')') : '');
+        };
+        slider.onchange = function () {
+          cfg[cfgKey] = parseFloat(slider.value) || minVal;
+          saveCfg();
+          updateRailBadgeAndHub();
+          renderDashboardModal();
+        };
+        wrap.appendChild(top);
+        wrap.appendChild(slider);
+        pacePanel.appendChild(wrap);
       }
 
-      /* Standard (5m) vs Extended (1h) Cache Advisor */
+      addCapSlider('Rolling 24h Peak Cap', 'cap24hRedUsd', 0.5, 15, 0.25, '/24h');
+      addCapSlider('Rolling 7-Day Cap', 'cap7dUsd', 2, 60, 1, '/7d');
+      addCapSlider('Rolling 30-Day Cap', 'cap30dUsd', 10, 250, 5, '/30d');
+
+      var landedChkWrap = document.createElement('label');
+      landedChkWrap.style.cssText = 'display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#d1d5db;cursor:pointer;margin-top:2px;';
+      var landedChk = document.createElement('input');
+      landedChk.type = 'checkbox';
+      landedChk.checked = (cfg.currencyMode === 'AUD');
+      landedChk.style.accentColor = '#3b82f6';
+      landedChk.onchange = function () {
+        cfg.currencyMode = landedChk.checked ? 'AUD' : 'USD';
+        saveCfg();
+        updateRailBadgeAndHub();
+        renderDashboardModal();
+      };
+      landedChkWrap.appendChild(landedChk);
+      landedChkWrap.appendChild(document.createTextNode('Include AUD Landed FX (' + cfg.fxRate + ') + GST (' + cfg.gstPct + '%) + Fee (' + cfg.cardFeePct + '%)'));
+      pacePanel.appendChild(landedChkWrap);
+
+      function addPaceBar(title, sumObj, warnUsd, maxUsd) {
+        var cur = sumObj.usd;
+        var pct = maxUsd > 0 ? Math.round((cur / maxUsd) * 100) : 0;
+        var fillPct = Math.min(100, pct);
+        var isOver = cur >= maxUsd;
+        var isWarn = !isOver && cur >= warnUsd;
+        var cls = isOver ? 'red' : (isWarn ? 'amber' : '');
+        var valColor = isOver ? '#f87171' : (isWarn ? '#fbbf24' : '#e5e7eb');
+
+        var claudeUsd = (sumObj.byProvider.anthropic && sumObj.byProvider.anthropic.usd) || 0;
+        var orUsd = (sumObj.byProvider.openrouter && sumObj.byProvider.openrouter.usd) || 0;
+        var otherUsd = Math.max(0, cur - claudeUsd - orUsd);
+        var parts = [];
+        if (claudeUsd > 0) parts.push('Claude ' + fmtMoneyPrimary(claudeUsd));
+        if (orUsd > 0) parts.push('OpenRouter ' + fmtMoneyPrimary(orUsd));
+        if (otherUsd > 0.005) parts.push('Other ' + fmtMoneyPrimary(otherUsd));
+        var leftSub = parts.length ? parts.join(' · ') : (sumObj.count + ' replies');
+        var diffUsd = Math.abs(maxUsd - cur);
+        var rightSub = isOver
+          ? ('<span style="color:#f87171;font-weight:600;">' + fmtMoneyPrimary(diffUsd) + ' over cap</span>')
+          : (fmtMoneyPrimary(diffUsd) + ' remaining');
+
+        var blk = document.createElement('div');
+        blk.className = 'tm-um-pace-block';
+        blk.innerHTML =
+          '<div class="tm-um-pace-top">' +
+            '<strong style="color:#e5e7eb;">' + title + '</strong>' +
+            '<strong style="color:' + valColor + ';font-variant-numeric:tabular-nums;">' + fmtMoneyPrimary(cur) + ' / ' + fmtMoneyPrimary(maxUsd) + ' (' + pct + '%)</strong>' +
+          '</div>' +
+          '<div class="tm-um-bar-bg"><div class="tm-um-bar-fill ' + cls + '" style="width:' + fillPct + '%;"></div></div>' +
+          '<div class="tm-um-pace-foot"><span>' + leftSub + '</span><span>' + rightSub + '</span></div>';
+        pacePanel.appendChild(blk);
+      }
+
+      addPaceBar('Rolling 24h · TypingMind API', s24, cfg.cap24hAmberUsd, cfg.cap24hRedUsd);
+      addPaceBar('Rolling 7-Day · Weekly Pace', s7d, cfg.cap7dUsd * 0.78, cfg.cap7dUsd);
+      addPaceBar('Rolling 30-Day · Monthly Pace', s30d, cfg.cap30dUsd * 0.80, cfg.cap30dUsd);
+      midGrid.appendChild(pacePanel);
+
+      /* RIGHT PANEL: Interactive Stacked Bar Chart by Provider (Daily 14d / Monthly 12m) */
+      var chartPanel = document.createElement('div');
+      chartPanel.className = 'tm-um-panel';
+      var chartData = computeChartBuckets(activeChartGranularity);
+
+      var chartHead = document.createElement('div');
+      chartHead.className = 'tm-um-panel-head';
+      var chLeft = document.createElement('div');
+      chLeft.innerHTML =
+        '<div class="tm-um-panel-title">' + (activeChartGranularity === 'daily' ? 'Daily API Spend by Provider (14d)' : 'Monthly API Spend by Provider (12m)') + '</div>' +
+        '<div class="tm-um-panel-sub">Click any bar to inspect breakdown. Dashed line = ' + (activeChartGranularity === 'daily' ? '24h Peak Cap.' : '30d Monthly Cap.') + '</div>';
+
+      var chToggle = document.createElement('div');
+      chToggle.style.cssText = 'display:flex;gap:4px;';
+      [
+        { id: 'daily', label: '14 Days' },
+        { id: 'monthly', label: '12 Months' }
+      ].forEach(function (g) {
+        var gb = document.createElement('button');
+        gb.type = 'button';
+        gb.className = 'tm-um-mini-btn' + (activeChartGranularity === g.id ? ' primary' : '');
+        gb.textContent = g.label;
+        gb.onclick = function () {
+          activeChartGranularity = g.id;
+          selectedChartBucketKey = '';
+          renderDashboardModal();
+        };
+        chToggle.appendChild(gb);
+      });
+      chartHead.appendChild(chLeft);
+      chartHead.appendChild(chToggle);
+      chartPanel.appendChild(chartHead);
+
+      /* Legend */
+      var legend = document.createElement('div');
+      legend.className = 'tm-um-legend';
+      PROVIDER_ORDER.forEach(function (pk) {
+        var pm = PROVIDER_META[pk];
+        var item = document.createElement('span');
+        item.className = 'tm-um-legend-item';
+        item.innerHTML = '<span class="tm-um-dot" style="background:' + pm.color + ';"></span>' + pm.short;
+        legend.appendChild(item);
+      });
+      chartPanel.appendChild(legend);
+
+      /* Ensure default selected bucket is the latest active bucket (or today/this month) */
+      var inspectedBucket = null;
+      if (selectedChartBucketKey) {
+        for (var bi = 0; bi < chartData.buckets.length; bi++) {
+          if (chartData.buckets[bi].key === selectedChartBucketKey) { inspectedBucket = chartData.buckets[bi]; break; }
+        }
+      }
+      if (!inspectedBucket && chartData.buckets.length) {
+        for (var bi2 = chartData.buckets.length - 1; bi2 >= 0; bi2--) {
+          if (chartData.buckets[bi2].totalUsd > 0) { inspectedBucket = chartData.buckets[bi2]; break; }
+        }
+        if (!inspectedBucket) inspectedBucket = chartData.buckets[chartData.buckets.length - 1];
+      }
+
+      /* Chart Plot */
+      var chartWrap = document.createElement('div');
+      chartWrap.className = 'tm-um-chart-wrap';
+
+      var yAxis = document.createElement('div');
+      yAxis.className = 'tm-um-chart-yaxis';
+      [1, 0.75, 0.5, 0.25, 0].forEach(function (frac) {
+        var yLbl = document.createElement('span');
+        yLbl.textContent = fmtMoneyPrimary(chartData.maxUsd * frac);
+        yAxis.appendChild(yLbl);
+      });
+      chartWrap.appendChild(yAxis);
+
+      var plot = document.createElement('div');
+      plot.className = 'tm-um-chart-plot';
+
+      var capPct = Math.min(96, Math.max(4, (chartData.capUsd / chartData.maxUsd) * 100));
+      var capLine = document.createElement('div');
+      capLine.className = 'tm-um-chart-capline';
+      capLine.style.bottom = capPct.toFixed(1) + '%';
+      capLine.innerHTML = '<span class="tm-um-chart-caplbl">Cap ' + fmtMoneyPrimary(chartData.capUsd) + '</span>';
+      plot.appendChild(capLine);
+
+      chartData.buckets.forEach(function (b) {
+        var col = document.createElement('div');
+        var isSel = inspectedBucket && inspectedBucket.key === b.key;
+        col.className = 'tm-um-bar-col' + (isSel ? ' selected' : '') + (b.isCurrent ? ' current' : '');
+        col.title = b.fullLabel + ': ' + fmtMoneyWithSub(b.totalUsd) + ' (' + b.count + ' replies)';
+        col.onclick = function () {
+          selectedChartBucketKey = b.key;
+          renderDashboardModal();
+        };
+
+        var totalPct = chartData.maxUsd > 0 ? Math.min(100, (b.totalUsd / chartData.maxUsd) * 100) : 0;
+        var stack = document.createElement('div');
+        stack.className = 'tm-um-bar-stack';
+        stack.style.height = (b.totalUsd > 0 ? Math.max(3, totalPct) : 0).toFixed(1) + '%';
+
+        if (b.totalUsd > 0) {
+          PROVIDER_ORDER.forEach(function (pk) {
+            var v = b.byProvider[pk] || 0;
+            if (v <= 0) return;
+            var seg = document.createElement('div');
+            seg.style.height = ((v / b.totalUsd) * 100).toFixed(2) + '%';
+            seg.style.minHeight = '2px';
+            seg.style.background = (PROVIDER_META[pk] || PROVIDER_META.other).color;
+            stack.appendChild(seg);
+          });
+        }
+
+        var xLbl = document.createElement('span');
+        xLbl.className = 'tm-um-bar-xlbl';
+        xLbl.textContent = b.shortLabel;
+
+        col.appendChild(stack);
+        col.appendChild(xLbl);
+        plot.appendChild(col);
+      });
+
+      chartWrap.appendChild(plot);
+      chartPanel.appendChild(chartWrap);
+
+      /* Selected Bar Inspector Strip */
+      if (inspectedBucket) {
+        var insp = document.createElement('div');
+        insp.className = 'tm-um-chart-inspect';
+        var provBreakdown = [];
+        PROVIDER_ORDER.forEach(function (pk) {
+          var v = inspectedBucket.byProvider[pk] || 0;
+          if (v > 0) {
+            provBreakdown.push('<span style="color:' + PROVIDER_META[pk].color + ';font-weight:600;">' + PROVIDER_META[pk].short + ' ' + fmtMoneyPrimary(v) + '</span>');
+          }
+        });
+        insp.innerHTML =
+          '<div><strong style="color:#fff;">' + inspectedBucket.fullLabel + '</strong> · ' +
+          '<strong style="color:#60a5fa;">' + fmtMoneyPrimary(inspectedBucket.totalUsd) + '</strong> ' +
+          '<span style="color:#71717a;">(' + fmtUsd(inspectedBucket.totalUsd) + ' USD · ' + inspectedBucket.count + ' replies)</span></div>' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;">' + (provBreakdown.length ? provBreakdown.join(' · ') : '<span style="color:#6b7280;">No API spend recorded</span>') + '</div>';
+        chartPanel.appendChild(insp);
+      }
+
+      var capNote = document.createElement('div');
+      capNote.style.cssText = 'font-size:11.5px;color:#71717a;';
+      capNote.textContent = chartData.overCapCount + ' of ' + chartData.buckets.length +
+        (activeChartGranularity === 'daily' ? ' days' : ' months') +
+        ' exceeded your ' + fmtMoneyPrimary(chartData.capUsd) +
+        (activeChartGranularity === 'daily' ? '/day' : '/mo') + ' cap. (*Current period in progress.)';
+      chartPanel.appendChild(capNote);
+
+      midGrid.appendChild(chartPanel);
+      inner.appendChild(midGrid);
+
+      /* Row 3: Bottom Two-Column Section (Left: Provider & Model Breakdown Cards | Right: Cache Intel + Top Threads) */
+      var botGrid = document.createElement('div');
+      botGrid.className = 'tm-um-split-bot';
+
+      /* LEFT BOTTOM: Provider & Model Breakdown (2-column sub-cards like Screenshot 3!) */
+      var provPanel = document.createElement('div');
+      provPanel.className = 'tm-um-panel';
+      var pHead = document.createElement('div');
+      pHead.className = 'tm-um-panel-head';
+      var pHeadL = document.createElement('div');
+      pHeadL.innerHTML =
+        '<div class="tm-um-panel-title">' + (breakdownMode === 'providers' ? 'Provider Breakdown &amp; Role in Your Stack' : 'Model Breakdown (' + rangeLabelMap[activeRange] + ')') + '</div>' +
+        '<div class="tm-um-panel-sub">Totals for ' + rangeLabelMap[activeRange] + ' · ' + fmtMoneyWithSub(summary.usd) + '</div>';
+      var pHeadR = document.createElement('div');
+      pHeadR.style.cssText = 'display:flex;gap:4px;';
+      [
+        { id: 'providers', label: 'By Provider' },
+        { id: 'models', label: 'By Model' }
+      ].forEach(function (bm) {
+        var bb = document.createElement('button');
+        bb.type = 'button';
+        bb.className = 'tm-um-mini-btn' + (breakdownMode === bm.id ? ' primary' : '');
+        bb.textContent = bm.label;
+        bb.onclick = function () { breakdownMode = bm.id; renderDashboardModal(); };
+        pHeadR.appendChild(bb);
+      });
+      pHead.appendChild(pHeadL);
+      pHead.appendChild(pHeadR);
+      provPanel.appendChild(pHead);
+
+      var subGrid = document.createElement('div');
+      subGrid.className = 'tm-um-subgrid';
+      var itemsList = breakdownMode === 'providers'
+        ? Object.values(summary.byProvider).sort(function (a, b) { return b.usd - a.usd; })
+        : Object.values(summary.byModel).sort(function (a, b) { return b.usd - a.usd; });
+
+      if (!itemsList.length) {
+        var emptyP = document.createElement('div');
+        emptyP.style.cssText = 'font-size:12.5px;color:#71717a;padding:8px 0;';
+        emptyP.textContent = 'No API usage recorded in this timeframe yet.';
+        provPanel.appendChild(emptyP);
+      } else {
+        var totalUsdForShare = summary.usd > 0 ? summary.usd : 1;
+        itemsList.slice(0, 10).forEach(function (it) {
+          var sharePct = ((it.usd / totalUsdForShare) * 100);
+          var titleStr = breakdownMode === 'providers' ? it.label : it.model;
+          var descStr = breakdownMode === 'providers'
+            ? (it.role + '<br/>In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache R ' + fmtTokens(it.cacheReadTokens) + ' · W ' + fmtTokens(it.cacheWriteTokens))
+            : ('In ' + fmtTokens(it.inputTokens) + ' · Out ' + fmtTokens(it.outputTokens) + ' · Cache Read ' + fmtTokens(it.cacheReadTokens) + ' · Write ' + fmtTokens(it.cacheWriteTokens));
+          var sc = document.createElement('div');
+          sc.className = 'tm-um-subcard';
+          sc.innerHTML =
+            '<div class="tm-um-subcard-top">' +
+              '<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+                '<span class="tm-um-dot round" style="background:' + it.color + ';"></span>' +
+                '<span style="overflow:hidden;text-overflow:ellipsis;" title="' + escHtml(titleStr) + '">' + escHtml(titleStr) + '</span>' +
+              '</span>' +
+              '<span style="font-variant-numeric:tabular-nums;flex-shrink:0;">' + fmtMoneyPrimary(it.usd) + '</span>' +
+            '</div>' +
+            '<div class="tm-um-bar-bg" style="height:5px;"><div class="tm-um-bar-fill" style="width:' + Math.max(3, sharePct).toFixed(1) + '%;background:' + it.color + ';"></div></div>' +
+            '<div class="tm-um-subcard-desc">' + descStr + '</div>' +
+            '<div class="tm-um-subcard-foot"><span>' + it.count + 'x · ' + sharePct.toFixed(1) + '% share</span><span>Last: ' + (it.lastTs ? formatDateYmd(it.lastTs) : '—') + '</span></div>';
+          subGrid.appendChild(sc);
+        });
+        provPanel.appendChild(subGrid);
+      }
+      botGrid.appendChild(provPanel);
+
+      /* RIGHT BOTTOM: Stacked Cache Intelligence + Token Split + OpenRouter Live + Top 5 Threads */
+      var rightCol = document.createElement('div');
+      rightCol.style.cssText = 'display:flex;flex-direction:column;gap:14px;';
+
+      /* Cache & Token Efficiency Panel */
+      var effPanel = document.createElement('div');
+      effPanel.className = 'tm-um-panel';
+      effPanel.innerHTML =
+        '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Prompt Cache &amp; Token Split</div><div class="tm-um-panel-sub">5m vs. 1h Extended cache advisor + token mix</div></div></div>';
+
       var advDiv = document.createElement('div');
       advDiv.className = 'tm-um-advisor';
       if (advisor.misses > 0) {
         advDiv.innerHTML =
-          '<strong>💡 Standard (5m) vs. Extended (1h) Cache Advisor (Last 7 Days):</strong><br/>' +
-          advisor.misses + ' cache miss(es) occurred in the 5–60 minute gap between story turns, costing ~<strong>' + fmtMoneyWithSub(advisor.extraCostUsd) + '</strong> extra. ' +
+          '<strong>💡 7-Day Cache Advisor:</strong> ' + advisor.misses + ' cache miss(es) in the 5–60 min gap cost ~<strong>' + fmtMoneyWithSub(advisor.extraCostUsd) + '</strong> extra. ' +
           (advisor.netSavingsWith1hUsd > 0.01
             ? ('Switching to <strong>Extended (1h)</strong> caching would have saved ~<strong style="color:#6ee7b7;">' + fmtMoneyWithSub(advisor.netSavingsWith1hUsd) + '</strong> net!')
             : 'Standard 5m caching is currently still cheaper than 1h Extended for your pacing.');
       } else {
-        advDiv.innerHTML =
-          '<strong>💡 Standard (5m) vs. Extended (1h) Cache Advisor (Last 7 Days):</strong> No large (>10K tok) cache misses detected in the 5–60 minute gap window this week.';
+        advDiv.innerHTML = '<strong>💡 7-Day Cache Advisor:</strong> No large (>10K tok) cache misses detected in the 5–60 minute gap window this week.';
       }
-      body.appendChild(advDiv);
+      effPanel.appendChild(advDiv);
 
-      /* Token Breakdown + By Model */
-      var tokCard = document.createElement('div');
-      tokCard.className = 'tm-um-card';
-      tokCard.innerHTML =
-        '<div class="tm-um-card-lbl">Token Split (' + activeRange.toUpperCase() + ')</div>' +
-        '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;margin-top:2px;">' +
-        '<span>Input: <strong>' + fmtTokens(summary.inputTokens) + '</strong></span>' +
-        '<span>Output: <strong>' + fmtTokens(summary.outputTokens) + '</strong></span>' +
-        '<span style="color:#6ee7b7;">Cache Read: <strong>' + fmtTokens(summary.cacheReadTokens) + '</strong></span>' +
-        '<span style="color:#fcd34d;">Cache Write (5m): <strong>' + fmtTokens(summary.cacheWrite5mTokens) + '</strong></span>' +
-        '<span style="color:#c4b5fd;">Cache Write (1h): <strong>' + fmtTokens(summary.cacheWrite1hTokens) + '</strong></span>' +
-        '</div>';
-      body.appendChild(tokCard);
+      /* Visual Token Split Bar */
+      var tokSum = Math.max(1, summary.inputTokens + summary.outputTokens + summary.cacheReadTokens + summary.cacheWrite5mTokens + summary.cacheWrite1hTokens);
+      var tokParts = [
+        { lbl: 'Input', val: summary.inputTokens, color: '#60a5fa' },
+        { lbl: 'Output', val: summary.outputTokens, color: '#a78bfa' },
+        { lbl: 'Cache Read', val: summary.cacheReadTokens, color: '#34d399' },
+        { lbl: 'Cache Write (5m)', val: summary.cacheWrite5mTokens, color: '#fbbf24' },
+        { lbl: 'Cache Write (1h)', val: summary.cacheWrite1hTokens, color: '#f43f5e' }
+      ];
+      var tokBar = document.createElement('div');
+      tokBar.className = 'tm-um-tok-bar';
+      tokParts.forEach(function (tp) {
+        if (tp.val <= 0) return;
+        var s = document.createElement('div');
+        s.style.width = ((tp.val / tokSum) * 100).toFixed(2) + '%';
+        s.style.background = tp.color;
+        s.title = tp.lbl + ': ' + fmtTokens(tp.val);
+        tokBar.appendChild(s);
+      });
+      effPanel.appendChild(tokBar);
 
-      var modelsArr = Object.values(summary.byModel).sort(function (a, b) { return b.usd - a.usd; });
-      var mdlCard = document.createElement('div');
-      mdlCard.className = 'tm-um-card';
-      mdlCard.innerHTML = '<div class="tm-um-card-lbl" style="margin-bottom:4px;">Breakdown By Model</div>';
-      if (!modelsArr.length) {
-        mdlCard.appendChild(document.createTextNode('No usage recorded in this window yet.'));
+      var tokLegend = document.createElement('div');
+      tokLegend.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:#d1d5db;';
+      tokParts.forEach(function (tp) {
+        var sp = document.createElement('span');
+        sp.innerHTML = '<span class="tm-um-dot round" style="background:' + tp.color + ';margin-right:4px;"></span>' + tp.lbl + ': <strong>' + fmtTokens(tp.val) + '</strong>';
+        tokLegend.appendChild(sp);
+      });
+      effPanel.appendChild(tokLegend);
+
+      /* OpenRouter Live Sync Strip (if enabled) */
+      if (cfg.orSyncEnabled && cfg.orApiKey && orLiveData) {
+        var orBox = document.createElement('div');
+        orBox.style.cssText = 'background:#0d1017;border:1px solid rgba(244,63,94,0.35);border-radius:9px;padding:10px 12px;font-size:12px;';
+        if (orLiveData.error) {
+          orBox.innerHTML = '<strong style="color:#fb7185;">OpenRouter Live Sync Error:</strong> ' + escHtml(orLiveData.error);
+        } else {
+          orBox.innerHTML =
+            '<div style="font-size:11px;font-weight:700;color:#fb7185;text-transform:uppercase;margin-bottom:4px;">OpenRouter Account Live Sync (PC + Mobile)</div>' +
+            '<div style="display:flex;gap:12px;flex-wrap:wrap;">' +
+            '<span>Today: <strong>' + fmtMoneyPrimary(orLiveData.usageDaily) + '</strong></span>' +
+            '<span>Week: <strong>' + fmtMoneyPrimary(orLiveData.usageWeekly) + '</strong></span>' +
+            '<span>Month: <strong>' + fmtMoneyPrimary(orLiveData.usageMonthly) + '</strong></span>' +
+            (orLiveData.limitRemaining !== null ? ('<span>Remaining: <strong style="color:#34d399;">' + fmtMoneyPrimary(orLiveData.limitRemaining) + '</strong></span>') : '') +
+            '</div>';
+        }
+        effPanel.appendChild(orBox);
+      }
+      rightCol.appendChild(effPanel);
+
+      /* Top 5 Costliest Threads Quick Card */
+      var topPanel = document.createElement('div');
+      topPanel.className = 'tm-um-panel';
+      var tHead = document.createElement('div');
+      tHead.className = 'tm-um-panel-head';
+      tHead.innerHTML = '<div><div class="tm-um-panel-title">Top Costliest Threads</div><div class="tm-um-panel-sub">Highest spend in ' + rangeLabelMap[activeRange] + '</div></div>';
+      var viewAllBtn = document.createElement('button');
+      viewAllBtn.type = 'button';
+      viewAllBtn.className = 'tm-um-mini-btn';
+      viewAllBtn.textContent = 'View all →';
+      viewAllBtn.onclick = function () { activeDashboardTab = 'threads'; renderDashboardModal(); };
+      tHead.appendChild(viewAllBtn);
+      topPanel.appendChild(tHead);
+
+      var topChats = Object.values(summary.byChat).sort(function (a, b) { return b.usd - a.usd; }).slice(0, 5);
+      if (!topChats.length) {
+        var nc = document.createElement('div');
+        nc.style.cssText = 'font-size:12px;color:#71717a;';
+        nc.textContent = 'No threads in this window yet.';
+        topPanel.appendChild(nc);
       } else {
-        var maxM = modelsArr[0].usd || 1;
-        modelsArr.slice(0, 12).forEach(function (m) {
-          var pct = Math.max(3, Math.round((m.usd / maxM) * 100));
-          var row = document.createElement('div');
-          row.style.marginBottom = '6px';
-          row.innerHTML =
-            '<div style="display:flex;justify-content:space-between;font-size:11.5px;"><strong>' + m.model + '</strong><span>' + fmtMoneyPrimary(m.usd) + ' (' + fmtUsd(m.usd) + ') · ' + fmtTokens(m.tokens) + ' tok · ' + m.count + 'x</span></div>' +
-            '<div class="tm-um-bar-bg"><div class="tm-um-bar-fill" style="width:' + pct + '%;"></div></div>';
-          mdlCard.appendChild(row);
+        topChats.forEach(function (c, idx) {
+          var r = document.createElement('div');
+          r.className = 'tm-um-row';
+          var rl = document.createElement('div');
+          rl.style.cssText = 'min-width:0;flex:1 1 160px;';
+          rl.innerHTML =
+            '<div style="font-weight:700;color:#f3f4f6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escHtml(c.title) + '">#' + (idx + 1) + ' ' + escHtml(c.title) + '</div>' +
+            '<div style="font-size:11px;color:#71717a;">' + c.count + ' replies · ' + fmtTokens(c.tokens) + ' tok' + (c.rerunUsd > 0 ? (' · Reruns ' + fmtMoneyPrimary(c.rerunUsd)) : '') + '</div>';
+          var rr = document.createElement('div');
+          rr.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;';
+          var cs = document.createElement('strong');
+          cs.style.color = '#60a5fa';
+          cs.textContent = fmtMoneyPrimary(c.usd);
+          rr.appendChild(cs);
+          if (c.chatId && c.chatId !== 'unknown') {
+            var ob = document.createElement('button');
+            ob.type = 'button';
+            ob.className = 'tm-um-mini-btn primary';
+            ob.textContent = '↗';
+            ob.title = 'Open thread';
+            ob.onclick = function () { closeSpendingPage(); window.location.hash = '#chat=' + c.chatId; };
+            rr.appendChild(ob);
+          }
+          r.appendChild(rl);
+          r.appendChild(rr);
+          topPanel.appendChild(r);
         });
       }
-      body.appendChild(mdlCard);
+      rightCol.appendChild(topPanel);
+      botGrid.appendChild(rightCol);
+      inner.appendChild(botGrid);
+
+    /* =================================================================
+       TAB 2: TOP THREADS
+       ================================================================= */
     } else if (activeDashboardTab === 'threads') {
+      var thrPanel = document.createElement('div');
+      thrPanel.className = 'tm-um-panel';
+      thrPanel.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Top Threads by API Spend (' + rangeLabelMap[activeRange] + ')</div><div class="tm-um-panel-sub">Click Open to jump directly into any story thread.</div></div></div>';
       var chatsArr = Object.values(summary.byChat).sort(function (a, b) { return b.usd - a.usd; });
       if (!chatsArr.length) {
-        body.textContent = 'No thread usage found in this window.';
+        var emptyT = document.createElement('div');
+        emptyT.style.cssText = 'font-size:12.5px;color:#71717a;';
+        emptyT.textContent = 'No thread usage found in this window.';
+        thrPanel.appendChild(emptyT);
       } else {
-        chatsArr.slice(0, 20).forEach(function (c, idx) {
+        chatsArr.slice(0, 30).forEach(function (c, idx) {
           var row = document.createElement('div');
           row.className = 'tm-um-row';
           var left = document.createElement('div');
           left.innerHTML =
-            '<strong>#' + (idx + 1) + ' ' + c.title + '</strong>' +
-            '<div style="font-size:10.5px;color:#a1a1aa;">' + c.count + ' replies · ' + fmtTokens(c.tokens) + ' tok' + (c.rerunUsd > 0 ? (' · Reruns: ' + fmtMoneyPrimary(c.rerunUsd)) : '') + '</div>';
+            '<strong style="color:#fff;">#' + (idx + 1) + ' ' + escHtml(c.title) + '</strong>' +
+            '<div style="font-size:11.5px;color:#71717a;">' + c.count + ' replies · ' + fmtTokens(c.tokens) + ' tok' + (c.rerunUsd > 0 ? (' · Reruns: ' + fmtMoneyPrimary(c.rerunUsd)) : '') + (c.lastTs ? (' · Last ' + formatDateYmd(c.lastTs)) : '') + '</div>';
           var right = document.createElement('div');
-          right.style.cssText = 'display:flex;align-items:center;gap:8px;';
+          right.style.cssText = 'display:flex;align-items:center;gap:10px;';
           var costSpan = document.createElement('strong');
-          costSpan.style.color = '#6ee7b7';
+          costSpan.style.color = '#60a5fa';
           costSpan.textContent = fmtMoneyWithSub(c.usd);
           right.appendChild(costSpan);
           if (c.chatId && c.chatId !== 'unknown') {
@@ -1382,32 +2205,56 @@
           }
           row.appendChild(left);
           row.appendChild(right);
-          body.appendChild(row);
+          thrPanel.appendChild(row);
         });
       }
+      inner.appendChild(thrPanel);
+
+    /* =================================================================
+       TAB 3: RECENT LOG
+       ================================================================= */
     } else if (activeDashboardTab === 'log') {
-      var list = summary.matchedEvents.slice(0, 40);
+      var logPanel = document.createElement('div');
+      logPanel.className = 'tm-um-panel';
+      logPanel.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Recent Replies Log (' + rangeLabelMap[activeRange] + ')</div><div class="tm-um-panel-sub">Exact per-reply token counts, provider classification, and cache status.</div></div></div>';
+      var list = summary.matchedEvents.slice(0, 60);
       if (!list.length) {
-        body.textContent = 'No replies logged in this timeframe.';
+        var emptyL = document.createElement('div');
+        emptyL.style.cssText = 'font-size:12.5px;color:#71717a;';
+        emptyL.textContent = 'No replies logged in this timeframe.';
+        logPanel.appendChild(emptyL);
       } else {
         list.forEach(function (ev) {
           var dt = new Date(ev.ts || Date.now());
-          var timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
+          var timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' · ' + formatDateYmd(ev.ts);
           var cw = (ev.cacheWrite5mTokens || 0) + (ev.cacheWrite1hTokens || 0);
           var badge = ev.cacheReadTokens > 5000 ? '🔥 Cache Hit' : (cw > 10000 ? '❄️ Cache Write' : '');
+          var pm = PROVIDER_META[classifyEventProvider(ev)] || PROVIDER_META.other;
           var row = document.createElement('div');
           row.className = 'tm-um-row';
           row.innerHTML =
-            '<div><strong>' + ev.chatTitle + '</strong> ' + (ev.isRerun ? '<span style="color:#fcd34d;font-size:10px;">[Rerun]</span> ' : '') +
-            '<div style="font-size:10.5px;color:#a1a1aa;">' + timeStr + ' · ' + ev.model + ' · ' + fmtTokens(ev.totalTokens) + ' tok' + (badge ? (' · ' + badge) : '') + '</div></div>' +
-            '<div style="text-align:right;"><strong>' + fmtMoneyPrimary(ev.usd) + '</strong><div style="font-size:10px;color:#a1a1aa;">' + fmtUsd(ev.usd) + ' USD</div></div>';
-          body.appendChild(row);
+            '<div>' +
+              '<span class="tm-um-dot round" style="background:' + pm.color + ';margin-right:6px;"></span>' +
+              '<strong style="color:#fff;">' + escHtml(ev.chatTitle) + '</strong> ' +
+              (ev.isRerun ? '<span style="color:#fbbf24;font-size:10.5px;font-weight:700;">[Rerun]</span> ' : '') +
+              '<div style="font-size:11.5px;color:#71717a;margin-top:2px;">' + timeStr + ' · ' + escHtml(ev.model) + ' · ' + fmtTokens(ev.totalTokens) + ' tok' + (badge ? (' · ' + badge) : '') + '</div>' +
+            '</div>' +
+            '<div style="text-align:right;">' +
+              '<strong style="color:#f3f4f6;">' + fmtMoneyPrimary(ev.usd) + '</strong>' +
+              '<div style="font-size:10.5px;color:#71717a;">' + fmtUsd(ev.usd) + ' USD</div>' +
+            '</div>';
+          logPanel.appendChild(row);
         });
       }
+      inner.appendChild(logPanel);
+
+    /* =================================================================
+       TAB 4: SETTINGS & SYNC
+       ================================================================= */
     } else if (activeDashboardTab === 'settings') {
       function mkField(label, key, type, step) {
         var wrap = document.createElement('label');
-        wrap.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:11px;color:#d4d4d8;';
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:#d1d5db;';
         wrap.textContent = label;
         var inp = document.createElement('input');
         inp.className = 'tm-um-input';
@@ -1423,22 +2270,35 @@
         return wrap;
       }
 
+      function mkChk(lbl, k) {
+        var l = document.createElement('label');
+        l.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:#d1d5db;';
+        var c = document.createElement('input');
+        c.type = 'checkbox';
+        c.checked = !!cfg[k];
+        c.style.accentColor = '#3b82f6';
+        c.onchange = function () { cfg[k] = c.checked; saveCfg(); updateRailBadgeAndHub(); };
+        l.appendChild(c);
+        l.appendChild(document.createTextNode(lbl));
+        return l;
+      }
+
       /* 1. Landed Currency Card */
       var curCard = document.createElement('div');
-      curCard.className = 'tm-um-card';
-      curCard.innerHTML = '<div class="tm-um-card-lbl">Landed Currency Settings</div>';
+      curCard.className = 'tm-um-panel';
+      curCard.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Landed Currency Settings</div><div class="tm-um-panel-sub">Convert raw USD API pricing into your real landed AUD cost (FX + GST + Bank FX fee).</div></div></div>';
       var curGrid = document.createElement('div');
       curGrid.className = 'tm-um-set-grid';
       curGrid.appendChild(mkField('FX Rate (USD → AUD)', 'fxRate', 'number', '0.01'));
       curGrid.appendChild(mkField('Tax / GST (%)', 'gstPct', 'number', '0.5'));
       curGrid.appendChild(mkField('Card FX Fee (%)', 'cardFeePct', 'number', '0.1'));
       curCard.appendChild(curGrid);
-      body.appendChild(curCard);
+      inner.appendChild(curCard);
 
       /* 2. Rolling Alert Thresholds Card */
       var capCard = document.createElement('div');
-      capCard.className = 'tm-um-card';
-      capCard.innerHTML = '<div class="tm-um-card-lbl">Rolling Burn Caps (USD Base) &amp; Behavior</div>';
+      capCard.className = 'tm-um-panel';
+      capCard.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Rolling Burn Caps (USD Base) &amp; Alert Behavior</div><div class="tm-um-panel-sub">Alerts fire once per threshold crossing to avoid fatigue.</div></div></div>';
       var capGrid = document.createElement('div');
       capGrid.className = 'tm-um-set-grid';
       capGrid.appendChild(mkField('Single-Reply Amber ($ USD)', 'replyAmberUsd', 'number', '0.05'));
@@ -1452,36 +2312,25 @@
       capCard.appendChild(capGrid);
 
       var togglesRow = document.createElement('div');
-      togglesRow.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;';
-      function mkChk(lbl, k) {
-        var l = document.createElement('label');
-        l.style.cssText = 'display:inline-flex;align-items:center;gap:5px;cursor:pointer;';
-        var c = document.createElement('input');
-        c.type = 'checkbox';
-        c.checked = !!cfg[k];
-        c.onchange = function () { cfg[k] = c.checked; saveCfg(); updateRailBadgeAndHub(); };
-        l.appendChild(c);
-        l.appendChild(document.createTextNode(lbl));
-        return l;
-      }
+      togglesRow.style.cssText = 'display:flex;gap:18px;flex-wrap:wrap;margin-top:4px;';
       togglesRow.appendChild(mkChk('Enable fading in-chat burn alerts', 'alertsEnabled'));
       togglesRow.appendChild(mkChk('Soft-confirm banner when Rolling 24h hits 100%', 'softConfirm24h'));
       capCard.appendChild(togglesRow);
-      body.appendChild(capCard);
+      inner.appendChild(capCard);
 
       /* 3. OpenRouter Live Sync Card */
       var orSetCard = document.createElement('div');
-      orSetCard.className = 'tm-um-card';
-      orSetCard.innerHTML = '<div class="tm-um-card-lbl">Optional OpenRouter Live Key Sync (PC + Mobile Sync)</div><div class="tm-um-card-sub">Stored locally in this browser only; calls GET openrouter.ai/api/v1/key to display exact account spend &amp; remaining credits.</div>';
+      orSetCard.className = 'tm-um-panel';
+      orSetCard.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Optional OpenRouter Live Key Sync (PC + Mobile)</div><div class="tm-um-panel-sub">Stored locally in this browser only; reads GET openrouter.ai/api/v1/key for exact combined account spend &amp; remaining credits.</div></div></div>';
       var orGrid = document.createElement('div');
-      orGrid.style.cssText = 'display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:6px;';
+      orGrid.style.cssText = 'display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;';
       var keyField = mkField('OpenRouter API Key (sk-or-...)', 'orApiKey', 'password');
-      keyField.style.flex = '1 1 240px';
+      keyField.style.flex = '1 1 260px';
       orGrid.appendChild(keyField);
       orGrid.appendChild(mkChk('Enable Live Sync', 'orSyncEnabled'));
       var testOrBtn = document.createElement('button');
       testOrBtn.type = 'button';
-      testOrBtn.className = 'tm-um-mini-btn primary';
+      testOrBtn.className = 'tm-um-btn blue';
       testOrBtn.textContent = '↻ Sync Now';
       testOrBtn.onclick = function () {
         testOrBtn.textContent = '⏳ Syncing...';
@@ -1489,18 +2338,18 @@
       };
       orGrid.appendChild(testOrBtn);
       orSetCard.appendChild(orGrid);
-      body.appendChild(orSetCard);
+      inner.appendChild(orSetCard);
 
-      /* 4. Cross-Device Export / Import JSON (Deduplicated Merge) */
+      /* 4. Cross-Device Export / Import JSON */
       var ioCard = document.createElement('div');
-      ioCard.className = 'tm-um-card';
-      ioCard.innerHTML = '<div class="tm-um-card-lbl">Cross-Device Log Sync (Export / Import JSON)</div><div class="tm-um-card-sub">Merge desktop &amp; phone usage logs cleanly with automatic deduplication by message timestamp + chat ID.</div>';
+      ioCard.className = 'tm-um-panel';
+      ioCard.innerHTML = '<div class="tm-um-panel-head"><div><div class="tm-um-panel-title">Cross-Device Log Sync (Export / Import JSON)</div><div class="tm-um-panel-sub">Merge desktop &amp; phone usage logs cleanly with automatic deduplication by timestamp + chat ID.</div></div></div>';
       var ioBtns = document.createElement('div');
-      ioBtns.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;';
+      ioBtns.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
 
       var expBtn = document.createElement('button');
       expBtn.type = 'button';
-      expBtn.className = 'tm-um-mini-btn primary';
+      expBtn.className = 'tm-um-btn blue';
       expBtn.textContent = '⬇ Export Usage JSON (' + events.length + ' turns)';
       expBtn.onclick = function () {
         var payload = JSON.stringify({ version: 1, exportedAt: Date.now(), events: events }, null, 2);
@@ -1540,7 +2389,7 @@
 
       var impBtn = document.createElement('button');
       impBtn.type = 'button';
-      impBtn.className = 'tm-um-mini-btn';
+      impBtn.className = 'tm-um-btn';
       impBtn.textContent = '⬆ Import & Merge JSON';
       impBtn.onclick = function () { impFile.click(); };
 
@@ -1548,12 +2397,13 @@
       ioBtns.appendChild(impBtn);
       ioBtns.appendChild(impFile);
       ioCard.appendChild(ioBtns);
-      body.appendChild(ioCard);
+      inner.appendChild(ioCard);
     }
 
     shell.appendChild(bodyScroll);
     page.innerHTML = '';
     page.appendChild(shell);
+    if (prevScrollTop > 0) bodyScroll.scrollTop = prevScrollTop;
   }
 
   /* =====================================================================
@@ -1580,6 +2430,11 @@
   };
 
   function teardown() {
+    detachPageLayoutObservers();
+    if (wsBarRO) {
+      try { wsBarRO.disconnect(); } catch (e) {}
+      wsBarRO = null;
+    }
     [RAIL_BTN_ID, SOFT_CONFIRM_ID, TOAST_ID, PAGE_ID, 'tm-usage-cache-pill', 'tm-usage-cold-warn-badge'].forEach(function (id) {
       var n = document.getElementById(id);
       if (n) n.remove();
@@ -1599,9 +2454,15 @@
       }
       if (Core) {
         Core.onDomChange('tm-usage-monitor', function () {
-          if (!document.getElementById(RAIL_BTN_ID)) mountLeftSidebarButton();
-        }, { debounce: 600, pauseDuringStream: true });
+          var rb = document.getElementById(RAIL_BTN_ID);
+          var wb = document.querySelector('[data-element-id="workspace-bar"]');
+          if (!rb) mountLeftSidebarButton();
+          else if (wb) syncRailButtonCompactMode(rb, wb, null);
+          if (document.getElementById(PAGE_ID)) syncPageLeftPosition();
+        }, { debounce: 500, pauseDuringStream: true });
         Core.onChatChange('tm-usage-monitor', function () {
+          /* Switching to a different chat thread from sidebar closes Spending so user sees the chat */
+          if (document.getElementById(PAGE_ID)) closeSpendingPage();
           setTimeout(function () { syncActiveChatFromIDB(); }, 300);
         });
       }
