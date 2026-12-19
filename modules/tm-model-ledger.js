@@ -143,57 +143,72 @@
     return null;
   }
 
+  var lastProviderHarvestAt = 0;
+  var lastBottomHarvestAt = 0;
+
   function harvestIconsFromTypingMindDOM() {
-    /* 1. Harvest from Models tab / Settings provider list (grabs ALL 12 official TypingMind provider logos in one pass!) */
-    var providerRowRx = /^(openai|anthropic|google|openrouter|amazon bedrock|spacexai|deepseek|moonshot|z\.ai|meta|mistral|groq)\b/i;
-    var rowMap = {
-      openai: 'openai',
-      anthropic: 'anthropic',
-      google: 'google',
-      openrouter: 'openrouter',
-      'amazon bedrock': 'bedrock',
-      spacexai: 'xai',
-      deepseek: 'deepseek',
-      moonshot: 'moonshot',
-      'z.ai': 'zai',
-      meta: 'meta',
-      mistral: 'mistral',
-      groq: 'groq'
-    };
-    var buttonsAndDivs = document.querySelectorAll('button, [role="button"], li, div');
-    for (var i = 0; i < buttonsAndDivs.length; i++) {
-      var node = buttonsAndDivs[i];
-      if (node.closest('[data-tm-ui="1"]') || node.children.length > 8) continue;
-      var txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
-      if (txt.length < 4 || txt.length > 65 || txt.indexOf('enabled') === -1) continue;
-      var pm = txt.match(providerRowRx);
-      if (pm && pm[1]) {
-        var pKey = rowMap[pm[1].toLowerCase()];
-        if (pKey) {
-          var ico = extractIconDataFromElement(node);
-          if (ico) saveHarvestedIcon(pKey, ico);
+    var now = Date.now();
+    var isStreaming = !!(Core && Core.isAIStreaming && Core.isAIStreaming());
+    if (isStreaming) return;
+
+    /* 1. Harvest from Models tab / Settings provider list ONLY when NOT in an active chat thread (throttled every 8s, scoped to main) */
+    var inChatView = !!document.querySelector('[data-element-id="chat-space-middle-part"]');
+    if (!inChatView && (now - lastProviderHarvestAt) > 8000) {
+      lastProviderHarvestAt = now;
+      var providerRowRx = /^(openai|anthropic|google|openrouter|amazon bedrock|spacexai|deepseek|moonshot|z\.ai|meta|mistral|groq)\b/i;
+      var rowMap = {
+        openai: 'openai',
+        anthropic: 'anthropic',
+        google: 'google',
+        openrouter: 'openrouter',
+        'amazon bedrock': 'bedrock',
+        spacexai: 'xai',
+        deepseek: 'deepseek',
+        moonshot: 'moonshot',
+        'z.ai': 'zai',
+        meta: 'meta',
+        mistral: 'mistral',
+        groq: 'groq'
+      };
+      var scopeRoot = document.querySelector('main') || document.body;
+      var providerNodes = scopeRoot ? scopeRoot.querySelectorAll('button, [role="button"], li, div[class*="cursor-pointer"]') : [];
+      for (var i = 0; i < providerNodes.length; i++) {
+        var node = providerNodes[i];
+        if (node.closest('[data-tm-ui="1"]') || node.children.length > 8) continue;
+        var txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length < 4 || txt.length > 65 || txt.indexOf('enabled') === -1) continue;
+        var pm = txt.match(providerRowRx);
+        if (pm && pm[1]) {
+          var pKey = rowMap[pm[1].toLowerCase()];
+          if (pKey) {
+            var ico = extractIconDataFromElement(node);
+            if (ico) saveHarvestedIcon(pKey, ico);
+          }
         }
       }
     }
 
-    /* 2. Harvest from bottom model selector button */
-    var inputPane = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
-    if (inputPane) {
-      var endBtns = inputPane.querySelectorAll('button');
-      for (var j = 0; j < endBtns.length; j++) {
-        var eb = endBtns[j];
-        if (eb.closest('[data-tm-ui="1"]')) continue;
-        var eTxt = (eb.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!looksLikeModel(eTxt)) continue;
-        var eIco = extractIconDataFromElement(eb);
-        if (!eIco) continue;
-        /* If bottom button shows "Provider: Model" (OpenRouter format), its icon is OpenRouter's icon! */
-        if (/^[A-Za-z0-9._-]+:\s+/.test(eTxt)) {
-          saveHarvestedIcon('openrouter', eIco);
-        } else {
-          var directKey = detectModelProviderKey(eTxt, '');
-          if (directKey !== 'unknown' && directKey !== 'generic') {
-            saveHarvestedIcon(directKey, eIco);
+    /* 2. Lightweight bottom model selector button harvest (throttled every 5s, only ~4-8 buttons) */
+    if ((now - lastBottomHarvestAt) > 5000) {
+      lastBottomHarvestAt = now;
+      var inputPane = document.querySelector('[data-tm-input-pane="true"]') || document.querySelector('[data-element-id="chat-space-end-part"]');
+      if (inputPane) {
+        var endBtns = inputPane.querySelectorAll('button');
+        for (var j = 0; j < endBtns.length; j++) {
+          var eb = endBtns[j];
+          if (eb.closest('[data-tm-ui="1"]')) continue;
+          var eTxt = (eb.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!looksLikeModel(eTxt)) continue;
+          var eIco = extractIconDataFromElement(eb);
+          if (!eIco) continue;
+          /* If bottom button shows "Provider: Model" (OpenRouter format), its icon is OpenRouter's icon! */
+          if (/^[A-Za-z0-9._-]+:\s+/.test(eTxt)) {
+            saveHarvestedIcon('openrouter', eIco);
+          } else {
+            var directKey = detectModelProviderKey(eTxt, '');
+            if (directKey !== 'unknown' && directKey !== 'generic') {
+              saveHarvestedIcon(directKey, eIco);
+            }
           }
         }
       }
@@ -1491,7 +1506,7 @@
     if (moduleEnabled) {
       render();
       if (Core) {
-        Core.onDomChange('tm-model-ledger', render, { debounce: 250, pauseDuringStream: false });
+        Core.onDomChange('tm-model-ledger', render, { debounce: 350, pauseDuringStream: false });
         Core.onChatChange('tm-model-ledger', function () {
           activePickerId = '';
           streamingSlotId = '';

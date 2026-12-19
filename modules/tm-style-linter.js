@@ -1481,16 +1481,35 @@
               var rAgents = st.get('TM_useAgents');
               var rAllKeys = st.getAllKeys();
 
+              var explicitKeys = {
+                TM_useFolders: 1,
+                TM_useChatList: 1,
+                TM_useCharacters: 1,
+                TM_useUserCharacters: 1,
+                TM_useAgents: 1
+              };
               rAllKeys.onsuccess = function () {
                 var allKs = rAllKeys.result || [];
                 var urlText = (window.location.hash || '') + ' ' + (window.location.pathname || '') + ' ' + (window.location.search || '');
                 allKs.forEach(function (k) {
                   var ks = String(k || '');
                   if (ks.indexOf('CHAT_') !== 0 && ks.indexOf('SYNC_') !== 0) {
+                    /* Fast path during normal background chat switches: skip heavy unrelated keys we already read or never need */
+                    var isRelevantDocOrAgent = (
+                      (ks.indexOf('CHARACTER_') === 0 && ks.indexOf('CHARACTER_VERSIONS_') !== 0) ||
+                      ks.indexOf('CLIENT_CACHE_attachment-') === 0 ||
+                      ks.indexOf('DOCUMENT_') === 0 ||
+                      ks.indexOf('FILE_') === 0 ||
+                      ks.indexOf('KB_') === 0 ||
+                      /document|training|knowledge|attachment/i.test(ks)
+                    );
+                    if (!forceFresh && (explicitKeys[ks] || !isRelevantDocOrAgent)) {
+                      return;
+                    }
                     var gMeta = st.get(k);
                     gMeta.onsuccess = function () {
                       var mv = gMeta.result;
-                      if (Object.keys(diagNonChatKeyval).length < 40) {
+                      if (forceFresh && Object.keys(diagNonChatKeyval).length < 40) {
                         diagNonChatKeyval[ks] = describeShapeQuick(mv);
                       }
                       if (ks.indexOf('CHARACTER_') === 0 || /character|agent/i.test(ks)) {
@@ -1595,7 +1614,10 @@
       next();
     }
 
-    if (window.indexedDB.databases) {
+    /* On background chat switches, only read fast keyval-store (Agents + active chat + attachments); scan extra doc DBs only when forceFresh (e.g. Check Agent Storage / Training Lab)! */
+    if (!forceFresh) {
+      runDbSequence(['keyval-store']);
+    } else if (window.indexedDB.databases) {
       window.indexedDB.databases().then(function (dbs) {
         var names = candidateDbs.slice();
         (dbs || []).forEach(function (d) {

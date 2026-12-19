@@ -18,11 +18,9 @@
 
   var STYLE_ID = 'tm-usage-monitor-style';
   var RAIL_BTN_ID = 'tm-usage-rail-btn';
-  var CACHE_PILL_ID = 'tm-usage-cache-pill';
-  var WARN_BADGE_ID = 'tm-usage-cold-warn-badge';
   var SOFT_CONFIRM_ID = 'tm-usage-soft-confirm';
   var TOAST_ID = 'tm-usage-burn-toast';
-  var MODAL_ID = 'tm-usage-dashboard-modal';
+  var PAGE_ID = 'tm-usage-spending-page';
 
   var CFG_KEY = 'tm_usage_cfg_v1';
   var EVENTS_KEY = 'tm_usage_events_v1';
@@ -92,6 +90,23 @@
   var cfg = Object.assign({}, DEFAULT_CFG, loadJson(CFG_KEY, {}));
   var events = loadJson(EVENTS_KEY, []);
   if (!Array.isArray(events)) events = [];
+  var eventIndexById = {};
+  var eventIndexByChatBucket = {};
+  function rebuildEventIndexes() {
+    eventIndexById = {};
+    eventIndexByChatBucket = {};
+    for (var i = 0; i < events.length; i++) {
+      var e = events[i];
+      if (!e) continue;
+      eventIndexById[e.id] = i;
+      if (e.chatId) {
+        var bk = e.chatId + ':' + Math.floor((e.ts || 0) / 15000) + ':' + Math.round((e.outputTokens || 0) / 12);
+        eventIndexByChatBucket[bk] = i;
+      }
+    }
+  }
+  rebuildEventIndexes();
+
   var alertState = loadJson(ALERT_STATE_KEY, { activeCrossings: {} });
   if (!alertState || typeof alertState !== 'object') alertState = { activeCrossings: {} };
   if (!alertState.activeCrossings) alertState.activeCrossings = {};
@@ -101,9 +116,6 @@
   var activeDashboardTab = 'overview'; // 'overview' | 'threads' | 'log' | 'settings'
   var activeRange = '24h'; // '15m' | '24h' | '7d' | '30d' | 'all'
   var lastRegenClickAt = 0;
-  var midThreadEditRisk = { active: false, turnsBack: 0, estUsd: 0, ts: 0 };
-  var activeChatCacheInfo = { chatId: '', lastTurnTs: 0, ttlMs: 300000, isExtended: false, estContextTokens: 0, model: '' };
-  var countdownTimer = null;
   var idbSyncInFlight = false;
   var lastFullIdbSyncAt = 0;
   var lastOrFetchAt = 0;
@@ -113,6 +125,7 @@
     if (events.length > 4500) {
       events.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
       events.length = 4500;
+      rebuildEventIndexes();
     }
     saveJson(EVENTS_KEY, events);
   }
@@ -247,35 +260,35 @@
     };
   }
 
+  /* O(1) hash-indexed upsert (eliminates O(N^2) boot lag across 300+ chats!) */
   function upsertEvent(evObj) {
     if (!evObj || (!evObj.totalTokens && !evObj.usd)) return false;
     var norm = normalizeEventFromUsage(evObj);
-    var existingIdx = -1;
-    for (var i = 0; i < events.length; i++) {
-      var cur = events[i];
-      if (cur.id === norm.id) { existingIdx = i; break; }
-      /* Deduplicate live SSE capture against TypingMind's IndexedDB record for the same turn (~12s window) */
-      if (
-        cur.chatId && norm.chatId && cur.chatId === norm.chatId &&
-        Math.abs((cur.ts || 0) - norm.ts) < 15000 &&
-        Math.abs((cur.outputTokens || 0) - norm.outputTokens) <= 10
-      ) {
-        existingIdx = i;
-        break;
+    var existingIdx = Object.prototype.hasOwnProperty.call(eventIndexById, norm.id) ? eventIndexById[norm.id] : -1;
+    var bucketKey = norm.chatId ? (norm.chatId + ':' + Math.floor((norm.ts || 0) / 15000) + ':' + Math.round((norm.outputTokens || 0) / 12)) : '';
+    if (existingIdx === -1 && bucketKey && Object.prototype.hasOwnProperty.call(eventIndexByChatBucket, bucketKey)) {
+      var candIdx = eventIndexByChatBucket[bucketKey];
+      var cand = events[candIdx];
+      if (cand && cand.chatId === norm.chatId && Math.abs((cand.ts || 0) - norm.ts) < 15000 && Math.abs((cand.outputTokens || 0) - norm.outputTokens) <= 12) {
+        existingIdx = candIdx;
       }
     }
-    if (existingIdx !== -1) {
+    if (existingIdx !== -1 && events[existingIdx]) {
       var prev = events[existingIdx];
-      /* Prefer richer exact cost / live SSE data while keeping chatTitle & isRerun */
       events[existingIdx] = Object.assign({}, prev, norm, {
         id: prev.source === 'idb' ? prev.id : norm.id,
         chatTitle: (norm.chatTitle && norm.chatTitle !== 'Chat') ? norm.chatTitle : prev.chatTitle,
         isRerun: !!(prev.isRerun || norm.isRerun),
         usd: (prev.source === 'sse' && prev.usd > 0 && norm.source === 'idb') ? prev.usd : (norm.usd > 0 ? norm.usd : prev.usd)
       });
+      eventIndexById[events[existingIdx].id] = existingIdx;
+      if (bucketKey) eventIndexByChatBucket[bucketKey] = existingIdx;
       return false;
     }
-    events.unshift(norm);
+    var newIdx = events.length;
+    events.push(norm);
+    eventIndexById[norm.id] = newIdx;
+    if (bucketKey) eventIndexByChatBucket[bucketKey] = newIdx;
     return true;
   }
 
@@ -395,7 +408,6 @@
                     });
                     upsertEvent(ev);
                     saveEvents();
-                    updateActiveChatCacheFromEvent(ev);
                     evaluateAlertsAfterReply(ev);
                     updateRailBadgeAndHub();
                   }
@@ -435,7 +447,6 @@
               });
               upsertEvent(ev);
               saveEvents();
-              updateActiveChatCacheFromEvent(ev);
               evaluateAlertsAfterReply(ev);
               updateRailBadgeAndHub();
             }).catch(function () {});
@@ -528,19 +539,6 @@
     }
 
     walkMessages(chatObj.messages, 0, false);
-
-    if (isOnlyActiveChat || bareId === extractBareChatId()) {
-      if (latestTsInChat >= activeChatCacheInfo.lastTurnTs || activeChatCacheInfo.chatId !== bareId) {
-        activeChatCacheInfo = {
-          chatId: bareId,
-          lastTurnTs: latestTsInChat,
-          ttlMs: (cfg.cacheTtlPref === '1h' || (cfg.cacheTtlPref === 'auto' && latestIsExt)) ? 3600000 : 300000,
-          isExtended: (cfg.cacheTtlPref === '1h' || (cfg.cacheTtlPref === 'auto' && latestIsExt)),
-          estContextTokens: latestContextTokens,
-          model: latestModel
-        };
-      }
-    }
     return added;
   }
 
@@ -561,7 +559,6 @@
             var added = 0;
             if (r.result) added = ingestChatObject(bareId, r.result, true);
             if (added > 0) saveEvents();
-            updateCachePillAndWarnings();
             updateRailBadgeAndHub();
             if (cb) cb(added);
           };
@@ -573,7 +570,7 @@
 
   function syncAllChatsFromIDB(force, cb) {
     if (!window.indexedDB) { if (cb) cb(0); return; }
-    if (!force && (idbSyncInFlight || (Date.now() - lastFullIdbSyncAt) < 15000)) {
+    if (!force && (idbSyncInFlight || (Date.now() - lastFullIdbSyncAt) < 25000)) {
       if (cb) cb(0);
       return;
     }
@@ -602,7 +599,6 @@
               }
             }
             if (totalAdded > 0) saveEvents();
-            updateCachePillAndWarnings();
             updateRailBadgeAndHub();
             if (cb) cb(totalAdded);
           };
@@ -909,36 +905,18 @@
     updateSoftConfirmBanner(s24.usd);
   }
 
-  function updateActiveChatCacheFromEvent(ev) {
-    if (!ev || !ev.chatId) return;
-    var isExt = (ev.cacheWrite1hTokens || 0) > 0 || cfg.cacheTtlPref === '1h';
-    activeChatCacheInfo = {
-      chatId: ev.chatId,
-      lastTurnTs: ev.ts || Date.now(),
-      ttlMs: (cfg.cacheTtlPref === '1h' || (cfg.cacheTtlPref === 'auto' && isExt)) ? 3600000 : 300000,
-      isExtended: (cfg.cacheTtlPref === '1h' || (cfg.cacheTtlPref === 'auto' && isExt)),
-      estContextTokens: (ev.inputTokens || 0) + (ev.cacheReadTokens || 0) + (ev.cacheWrite5mTokens || 0) + (ev.cacheWrite1hTokens || 0) + (ev.outputTokens || 0),
-      model: ev.model || ''
-    };
-    updateCachePillAndWarnings();
-  }
-
   /* =====================================================================
-     UI: LEFT SIDEBAR RAIL BUTTON, CACHE COUNTDOWN PILL, COLD-WRITE & SOFT CONFIRM
+     UI: NATIVE "SPENDING" SIDEBAR BUTTON & FULL-PAGE WORKSPACE VIEW
      ===================================================================== */
   var css = [
-    '#' + RAIL_BTN_ID + ' { position: relative; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; border: none; background: transparent; color: rgba(255,255,255,0.72); cursor: pointer; transition: background-color 0.14s, color 0.14s; margin: 2px auto; }',
+    '#' + RAIL_BTN_ID + ' { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 46px; min-height: 46px; padding: 6px 2px; border-radius: 10px; border: none; background: transparent; color: rgba(255,255,255,0.72); cursor: pointer; transition: background-color 0.14s, color 0.14s; margin: 2px auto; font-family: inherit; }',
     '#' + RAIL_BTN_ID + ':hover { background: rgba(255,255,255,0.16); color: #fff; }',
-    '.tm-um-status-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 0 1.5px #18181b; }',
+    '#' + RAIL_BTN_ID + '.active { background: rgba(255,255,255,0.2); color: #fff; }',
+    '.tm-um-rail-lbl { font-size: 10px; font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; white-space: nowrap; }',
+    '.tm-um-status-dot { position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 999px; background: #34d399; box-shadow: 0 0 0 1.5px #18181b; }',
     '.tm-um-status-dot.amber { background: #fbbf24; }',
     '.tm-um-status-dot.red { background: #f87171; animation: tmUmPulse 1.4s infinite; }',
     '@keyframes tmUmPulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.75; } }',
-
-    '#' + CACHE_PILL_ID + ' { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 7px; border: 1px solid rgba(52,211,153,0.4); background: rgba(16,185,129,0.14); color: #6ee7b7; font-size: 10.5px; font-weight: 700; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }',
-    '#' + CACHE_PILL_ID + '.expiring { border-color: rgba(251,191,36,0.55); background: rgba(245,158,11,0.18); color: #fcd34d; }',
-    '#' + CACHE_PILL_ID + '.cold { border-color: rgba(161,161,170,0.3); background: rgba(161,161,170,0.1); color: #a1a1aa; }',
-    '#' + WARN_BADGE_ID + ' { display: none; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 7px; border: 1px solid rgba(251,191,36,0.5); background: rgba(245,158,11,0.16); color: #fde68a; font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }',
-    '#' + WARN_BADGE_ID + '.show { display: inline-flex; }',
 
     '#' + SOFT_CONFIRM_ID + ' { display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 7px 11px; margin: 0 auto 6px auto; max-width: 820px; border-radius: 9px; background: rgba(127, 29, 29, 0.36); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 11.5px; font-weight: 600; }',
     '#' + SOFT_CONFIRM_ID + '.show { display: flex; }',
@@ -949,30 +927,34 @@
     '.tm-um-toast-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }',
     '.tm-um-toast-sub { font-size: 11px; color: #d4d4d8; }',
     '.tm-um-toast-actions { display: flex; gap: 5px; flex-shrink: 0; }',
-    '.tm-um-mini-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: #27272a; color: #f4f4f5; font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }',
+    '.tm-um-mini-btn { padding: 5px 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.2); background: #27272a; color: #f4f4f5; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }',
     '.tm-um-mini-btn:hover { background: #3f3f46; }',
     '.tm-um-mini-btn.primary { background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.55); color: #bae6fd; }',
 
-    '#' + MODAL_ID + ' { position: fixed; inset: 0; z-index: 10070; background: rgba(0,0,0,0.76); display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; }',
-    '.tm-um-shell { width: min(920px, 96vw); max-height: 88vh; background: #141418; border: 1px solid rgba(52,211,153,0.45); border-radius: 13px; box-shadow: 0 24px 60px rgba(0,0,0,0.85); display: flex; flex-direction: column; overflow: hidden; }',
-    '.tm-um-head { padding: 12px 16px; background: #101014; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
-    '.tm-um-tabs { display: flex; gap: 6px; padding: 8px 16px; background: #121216; border-bottom: 1px solid rgba(255,255,255,0.08); flex-wrap: wrap; align-items: center; justify-content: space-between; }',
-    '.tm-um-tab { padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.14); background: #1e1e24; color: #d4d4d8; font-size: 11.5px; font-weight: 600; cursor: pointer; }',
+    /* Full-Page Workspace View (sits cleanly beside TypingMind's left sidebar rail like Models / Agents / Settings) */
+    '#' + PAGE_ID + ' { position: fixed; top: 0; right: 0; bottom: 0; left: var(--tm-ws-rail-w, 56px); z-index: 55; background: var(--main-dark-color, #141418); display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f4f4f5; border-left: 1px solid rgba(255,255,255,0.08); }',
+    '@media (max-width: 767px) { #' + PAGE_ID + ' { left: 0 !important; z-index: 10070; border-left: none; } }',
+    '.tm-um-shell { width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }',
+    '.tm-um-head { padding: 14px 22px; background: rgba(0,0,0,0.24); border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+    '.tm-um-tabs { display: flex; gap: 6px; padding: 10px 22px; background: rgba(0,0,0,0.16); border-bottom: 1px solid rgba(255,255,255,0.08); flex-wrap: wrap; align-items: center; justify-content: space-between; }',
+    '.tm-um-tab { padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: #1e1e24; color: #d4d4d8; font-size: 12px; font-weight: 600; cursor: pointer; }',
     '.tm-um-tab.active { background: rgba(16,185,129,0.22); border-color: rgba(52,211,153,0.6); color: #a7f3d0; }',
-    '.tm-um-body { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }',
-    '.tm-um-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 9px; }',
-    '.tm-um-card { background: #1a1a21; border: 1px solid rgba(255,255,255,0.1); border-radius: 9px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }',
-    '.tm-um-card-lbl { font-size: 10.5px; color: #a1a1aa; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }',
-    '.tm-um-card-val { font-size: 19px; font-weight: 800; color: #f4f4f5; font-variant-numeric: tabular-nums; }',
-    '.tm-um-card-sub { font-size: 10.5px; color: #a1a1aa; }',
-    '.tm-um-bar-bg { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 3px; }',
+    '.tm-um-body { flex: 1 1 auto; overflow-y: auto; padding: 18px 22px; }',
+    '.tm-um-inner { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }',
+    '.tm-um-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }',
+    '.tm-um-two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; align-items: start; }',
+    '.tm-um-card { background: #1a1a21; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 5px; }',
+    '.tm-um-card-lbl { font-size: 10.5px; color: #a1a1aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }',
+    '.tm-um-card-val { font-size: 22px; font-weight: 800; color: #f4f4f5; font-variant-numeric: tabular-nums; }',
+    '.tm-um-card-sub { font-size: 11px; color: #a1a1aa; }',
+    '.tm-um-bar-bg { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 4px; }',
     '.tm-um-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #34d399, #38bdf8); }',
     '.tm-um-bar-fill.amber { background: #fbbf24; }',
     '.tm-um-bar-fill.red { background: #f87171; }',
-    '.tm-um-advisor { background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: #e0f2fe; line-height: 1.45; }',
-    '.tm-um-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 7px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); font-size: 11.5px; flex-wrap: wrap; }',
-    '.tm-um-input { background: #0e0e12; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 5px 8px; font-size: 11.5px; width: 100%; box-sizing: border-box; }',
-    '.tm-um-set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }'
+    '.tm-um-advisor { background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #e0f2fe; line-height: 1.5; }',
+    '.tm-um-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); font-size: 12px; flex-wrap: wrap; }',
+    '.tm-um-input { background: #0e0e12; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 6px 9px; font-size: 12px; width: 100%; box-sizing: border-box; }',
+    '.tm-um-set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }'
   ].join('\n');
 
   function ensureStyle() {
@@ -992,6 +974,13 @@
     return 'ok';
   }
 
+  function closeSpendingPage() {
+    var pg = document.getElementById(PAGE_ID);
+    if (pg) pg.remove();
+    var btn = document.getElementById(RAIL_BTN_ID);
+    if (btn) btn.classList.remove('active');
+  }
+
   function mountLeftSidebarButton() {
     if (!moduleEnabled || !document.body) return;
     ensureStyle();
@@ -1003,27 +992,31 @@
       btn = document.createElement('button');
       btn.id = RAIL_BTN_ID;
       btn.type = 'button';
-      btn.title = 'API Usage, Costs & Cache Monitor';
-      btn.setAttribute('aria-label', 'API Usage, Costs & Cache Monitor');
+      btn.title = 'Spending & API Usage';
+      btn.setAttribute('aria-label', 'Spending');
       btn.innerHTML =
-        '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
+        '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' +
         '<circle cx="12" cy="12" r="9"/><path d="M14.8 9.2c-.4-.9-1.4-1.5-2.8-1.5-1.6 0-2.7.8-2.7 2 0 2.5 5.6 1.2 5.6 4.1 0 1.3-1.2 2.2-2.9 2.2-1.5 0-2.6-.7-3-1.6"/><path d="M12 6v12"/>' +
-        '</svg><span class="tm-um-status-dot"></span>';
+        '</svg><span class="tm-um-rail-lbl">Spending</span><span class="tm-um-status-dot"></span>';
       markUI(btn);
       btn.onclick = function (e) {
         e.stopPropagation();
-        openDashboardModal();
+        if (document.getElementById(PAGE_ID)) closeSpendingPage();
+        else openDashboardModal();
       };
     }
 
-    var settingsBtn = wsBar.querySelector('[data-element-id="workspace-tab-settings"], [data-element-id="workspace-tab-models"]');
-    if (settingsBtn && settingsBtn.parentElement) {
-      if (btn.parentElement !== settingsBtn.parentElement) {
-        settingsBtn.parentElement.insertBefore(btn, settingsBtn.nextSibling);
+    var modelsBtn = wsBar.querySelector('[data-element-id="workspace-tab-models"], [data-element-id="workspace-tab-settings"]');
+    if (modelsBtn && modelsBtn.parentElement) {
+      if (btn.parentElement !== modelsBtn.parentElement) {
+        modelsBtn.parentElement.insertBefore(btn, modelsBtn.nextSibling);
       }
     } else if (btn.parentElement !== wsBar) {
       wsBar.appendChild(btn);
     }
+
+    if (document.getElementById(PAGE_ID)) btn.classList.add('active');
+    else btn.classList.remove('active');
   }
 
   function updateSoftConfirmBanner(usd24h) {
@@ -1059,79 +1052,12 @@
     var viewBtn = document.createElement('button');
     viewBtn.type = 'button';
     viewBtn.className = 'tm-um-mini-btn primary';
-    viewBtn.textContent = 'Usage';
+    viewBtn.textContent = 'Spending';
     viewBtn.onclick = function () { openDashboardModal(); };
     actions.appendChild(contBtn);
     actions.appendChild(viewBtn);
     existing.appendChild(txt);
     existing.appendChild(actions);
-  }
-
-  function updateCachePillAndWarnings() {
-    if (!moduleEnabled || !Core || typeof Core.registerComposerButton !== 'function') return;
-    ensureStyle();
-    var bareId = extractBareChatId();
-
-    var pill = document.getElementById(CACHE_PILL_ID);
-    if (!pill) {
-      pill = document.createElement('button');
-      pill.id = CACHE_PILL_ID;
-      pill.type = 'button';
-      pill.className = 'cold';
-      pill.textContent = '❄️ Cold';
-      pill.onclick = function (e) { e.stopPropagation(); openDashboardModal(); };
-      Core.registerComposerButton('usage-cache-pill', pill, 5);
-    }
-
-    var warnBadge = document.getElementById(WARN_BADGE_ID);
-    if (!warnBadge) {
-      warnBadge = document.createElement('button');
-      warnBadge.id = WARN_BADGE_ID;
-      warnBadge.type = 'button';
-      warnBadge.onclick = function (e) { e.stopPropagation(); openDashboardModal(); };
-      Core.registerComposerButton('usage-cold-warn', warnBadge, 6);
-    }
-
-    var info = (activeChatCacheInfo.chatId === bareId && activeChatCacheInfo.lastTurnTs > 0) ? activeChatCacheInfo : null;
-    if (!info) {
-      pill.style.display = 'none';
-      warnBadge.classList.remove('show');
-      return;
-    }
-
-    pill.style.display = 'inline-flex';
-    var remMs = (info.lastTurnTs + info.ttlMs) - Date.now();
-    var isCold = remMs <= 0;
-
-    if (isCold) {
-      pill.className = 'cold';
-      pill.textContent = '❄️ Cold';
-      pill.title = 'Prompt cache expired for this chat (~' + fmtTokens(info.estContextTokens) + ' context tok). Click to view Usage & Cache Advisor.';
-    } else {
-      var secs = Math.ceil(remMs / 1000);
-      var mins = Math.floor(secs / 60);
-      var remS = secs % 60;
-      var timeStr = mins >= 10 ? (mins + 'm') : (mins + 'm ' + (remS < 10 ? '0' : '') + remS + 's');
-      pill.className = secs <= 60 ? 'expiring' : '';
-      pill.textContent = (info.isExtended ? '🔥 1h ' : '🔥 ') + timeStr;
-      pill.title = (info.isExtended ? 'Extended 1h' : 'Standard 5m') + ' prompt cache warm (~' + fmtTokens(info.estContextTokens) + ' context tok). Click for Usage Dashboard.';
-    }
-
-    /* Pre-send Cold-Write or Mid-Thread Edit-Prefix Warning */
-    var p = getPricingForModel(info.model);
-    var writeMult = info.isExtended ? p.cw1h : p.cw5;
-    if (midThreadEditRisk.active && (Date.now() - midThreadEditRisk.ts) < 25000) {
-      warnBadge.className = 'show';
-      warnBadge.textContent = '⚠️ Edit busts cache ~' + fmtMoneyPrimary(midThreadEditRisk.estUsd);
-      warnBadge.title = 'Editing/regenerating ' + midThreadEditRisk.turnsBack + ' turns back rewrites ~' + fmtTokens(info.estContextTokens) + ' tokens (~' + fmtMoneyWithSub(midThreadEditRisk.estUsd) + ')';
-    } else if (isCold && info.estContextTokens >= 40000) {
-      var estColdUsd = (info.estContextTokens / 1e6) * (p.inp * writeMult);
-      warnBadge.className = 'show';
-      warnBadge.textContent = '❄️ Cold write ~' + fmtMoneyPrimary(estColdUsd);
-      warnBadge.title = 'Chat cache is Cold with ~' + fmtTokens(info.estContextTokens) + ' context tokens. Next send will rewrite cache (~' + fmtMoneyWithSub(estColdUsd) + ').';
-    } else {
-      warnBadge.classList.remove('show');
-    }
   }
 
   function updateRailBadgeAndHub() {
@@ -1144,73 +1070,70 @@
       if (dot) {
         dot.className = 'tm-um-status-dot' + (sev === 'red' ? ' red' : (sev === 'amber' ? ' amber' : ''));
       }
-      btn.title = 'API Usage • Rolling 24h: ' + fmtMoneyWithSub(s24.usd);
+      btn.title = 'Spending • Rolling 24h: ' + fmtMoneyWithSub(s24.usd);
     }
     updateSoftConfirmBanner(s24.usd);
   }
 
-  /* Track Regenerate / Mid-thread Edit clicks for Rerun tagging & Edit-Prefix Warning */
+  /* Track Regenerate clicks for Rerun tagging + close Spending page automatically when clicking other left-rail tabs */
   document.addEventListener('click', function (e) {
     if (!moduleEnabled) return;
     var btn = e.target && e.target.closest ? e.target.closest('button') : null;
-    if (!btn || btn.closest('[data-tm-ui="1"]')) return;
+    if (!btn) return;
+    if (btn.id !== RAIL_BTN_ID && btn.closest('[data-element-id="workspace-bar"], [data-element-id="nav-container"]')) {
+      closeSpendingPage();
+      return;
+    }
+    if (btn.closest('[data-tm-ui="1"]')) return;
     var label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '') + ' ' + (btn.textContent || '')).toLowerCase();
     var did = (btn.getAttribute('data-element-id') || '').toLowerCase();
-    var isRegen = did.indexOf('regenerate') !== -1 || /\b(?:regenerate|retry)\b/.test(label);
-    var isEdit = did.indexOf('edit') !== -1 || /\bedit\b/.test(label);
-
-    if (isRegen) lastRegenClickAt = Date.now();
-
-    if ((isRegen || isEdit) && activeChatCacheInfo.estContextTokens >= 30000 && Core) {
-      var blocks = Core.getAssistantBlocks();
-      var rb = btn.closest('[data-element-id="response-block"], [class*="message-index-"]');
-      if (rb && blocks.length > 2) {
-        var idx = -1;
-        for (var i = 0; i < blocks.length; i++) {
-          if (blocks[i] === rb || blocks[i].contains(rb) || rb.contains(blocks[i])) { idx = i; break; }
-        }
-        var turnsBack = idx >= 0 ? (blocks.length - 1 - idx) : 0;
-        if (turnsBack >= 2) {
-          var p = getPricingForModel(activeChatCacheInfo.model);
-          var mult = activeChatCacheInfo.isExtended ? p.cw1h : p.cw5;
-          midThreadEditRisk = {
-            active: true,
-            turnsBack: turnsBack,
-            estUsd: (activeChatCacheInfo.estContextTokens / 1e6) * p.inp * mult,
-            ts: Date.now()
-          };
-          updateCachePillAndWarnings();
-        }
-      }
+    if (did.indexOf('regenerate') !== -1 || /\b(?:regenerate|retry)\b/.test(label)) {
+      lastRegenClickAt = Date.now();
     }
   }, true);
 
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.getElementById(PAGE_ID)) {
+      closeSpendingPage();
+    }
+  });
+
   /* =====================================================================
-     FULL USAGE & COST DASHBOARD MODAL
+     FULL-PAGE SPENDING VIEW
      ===================================================================== */
   function openDashboardModal(initialTab) {
     if (initialTab) activeDashboardTab = initialTab;
     ensureStyle();
+    renderDashboardModal();
+    /* Only run full all-chats scan when user actually opens the Spending page! */
     syncAllChatsFromIDB(false, function () {
-      if (document.getElementById(MODAL_ID)) renderDashboardModal();
+      if (document.getElementById(PAGE_ID)) renderDashboardModal();
     });
     if (cfg.orSyncEnabled && cfg.orApiKey) {
       fetchOpenRouterLiveStats(false, function () {
-        if (document.getElementById(MODAL_ID)) renderDashboardModal();
+        if (document.getElementById(PAGE_ID)) renderDashboardModal();
       });
     }
-    renderDashboardModal();
   }
 
   function renderDashboardModal() {
-    var bg = document.getElementById(MODAL_ID);
-    if (!bg) {
-      bg = document.createElement('div');
-      bg.id = MODAL_ID;
-      markUI(bg);
-      bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
-      document.body.appendChild(bg);
+    var wsBar = document.querySelector('[data-element-id="workspace-bar"]');
+    if (wsBar && window.innerWidth >= 768) {
+      var wr = wsBar.getBoundingClientRect();
+      if (wr && wr.right > 20 && wr.right < 140) {
+        document.documentElement.style.setProperty('--tm-ws-rail-w', Math.round(wr.right) + 'px');
+      }
     }
+
+    var page = document.getElementById(PAGE_ID);
+    if (!page) {
+      page = document.createElement('div');
+      page.id = PAGE_ID;
+      markUI(page);
+      document.body.appendChild(page);
+    }
+    var railBtn = document.getElementById(RAIL_BTN_ID);
+    if (railBtn) railBtn.classList.add('active');
 
     var rangeMsMap = { '15m': 15 * 60000, '24h': 24 * 3600000, '7d': 7 * 86400000, '30d': 30 * 86400000, 'all': 0 };
     var summary = computeRollingSummary(rangeMsMap[activeRange] || 0);
@@ -1228,14 +1151,14 @@
     head.className = 'tm-um-head';
     var hLeft = document.createElement('div');
     hLeft.innerHTML =
-      '<strong style="font-size:14.5px;">💰 API Usage, Costs &amp; Prompt Cache Monitor</strong>' +
-      '<div style="font-size:11px;color:#a1a1aa;">Display: ' +
+      '<strong style="font-size:17px;">💰 Spending &amp; API Usage</strong>' +
+      '<div style="font-size:11.5px;color:#a1a1aa;">Display: ' +
       (cfg.currencyMode === 'AUD'
         ? (cfg.currencyCode + ' Landed (FX ' + cfg.fxRate + ' · GST ' + cfg.gstPct + '% · Fee ' + cfg.cardFeePct + '%)')
         : 'USD Raw') + '</div>';
 
     var hRight = document.createElement('div');
-    hRight.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+    hRight.style.cssText = 'display:flex;gap:7px;align-items:center;flex-wrap:wrap;';
 
     var currToggle = document.createElement('button');
     currToggle.type = 'button';
@@ -1244,7 +1167,6 @@
     currToggle.onclick = function () {
       cfg.currencyMode = cfg.currencyMode === 'AUD' ? 'USD' : 'AUD';
       saveCfg();
-      updateCachePillAndWarnings();
       updateRailBadgeAndHub();
       renderDashboardModal();
     };
@@ -1252,7 +1174,7 @@
     var syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'tm-um-mini-btn';
-    syncBtn.textContent = '↻ Rescan Chats';
+    syncBtn.textContent = '↻ Rescan All Chats';
     syncBtn.onclick = function () {
       syncBtn.textContent = '⏳ Scanning...';
       syncAllChatsFromIDB(true, function () {
@@ -1267,8 +1189,8 @@
     var closeB = document.createElement('button');
     closeB.type = 'button';
     closeB.className = 'tm-um-mini-btn';
-    closeB.textContent = '✕ Close';
-    closeB.onclick = function () { bg.remove(); };
+    closeB.textContent = '← Back to Chat';
+    closeB.onclick = function () { closeSpendingPage(); };
 
     hRight.appendChild(currToggle);
     hRight.appendChild(syncBtn);
@@ -1319,8 +1241,11 @@
     shell.appendChild(tabsBar);
 
     /* Body */
+    var bodyScroll = document.createElement('div');
+    bodyScroll.className = 'tm-um-body';
     var body = document.createElement('div');
-    body.className = 'tm-um-body';
+    body.className = 'tm-um-inner';
+    bodyScroll.appendChild(body);
 
     if (activeDashboardTab === 'overview') {
       var rerunPct = summary.usd > 0 ? Math.round((summary.rerunUsd / summary.usd) * 100) : 0;
@@ -1450,7 +1375,7 @@
             openBtn.className = 'tm-um-mini-btn primary';
             openBtn.textContent = '↗ Open';
             openBtn.onclick = function () {
-              bg.remove();
+              closeSpendingPage();
               window.location.hash = '#chat=' + c.chatId;
             };
             right.appendChild(openBtn);
@@ -1492,7 +1417,6 @@
         inp.onchange = function () {
           cfg[key] = (type === 'text' || type === 'password') ? inp.value.trim() : (parseFloat(inp.value) || 0);
           saveCfg();
-          updateCachePillAndWarnings();
           updateRailBadgeAndHub();
         };
         wrap.appendChild(inp);
@@ -1543,27 +1467,6 @@
       togglesRow.appendChild(mkChk('Enable fading in-chat burn alerts', 'alertsEnabled'));
       togglesRow.appendChild(mkChk('Soft-confirm banner when Rolling 24h hits 100%', 'softConfirm24h'));
       capCard.appendChild(togglesRow);
-
-      var ttlRow = document.createElement('div');
-      ttlRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11.5px;';
-      ttlRow.innerHTML = '<span>Cache TTL Countdown Mode:</span>';
-      var ttlSel = document.createElement('select');
-      ttlSel.className = 'tm-um-input';
-      ttlSel.style.width = 'auto';
-      [
-        { v: 'auto', t: 'Auto (5m Standard / 1h if Extended detected)' },
-        { v: '5m', t: 'Always 5m Standard' },
-        { v: '1h', t: 'Always 1h Extended' }
-      ].forEach(function (o) {
-        var opt = document.createElement('option');
-        opt.value = o.v;
-        opt.textContent = o.t;
-        if (cfg.cacheTtlPref === o.v) opt.selected = true;
-        ttlSel.appendChild(opt);
-      });
-      ttlSel.onchange = function () { cfg.cacheTtlPref = ttlSel.value; saveCfg(); syncActiveChatFromIDB(); };
-      ttlRow.appendChild(ttlSel);
-      capCard.appendChild(ttlRow);
       body.appendChild(capCard);
 
       /* 3. OpenRouter Live Sync Card */
@@ -1648,9 +1551,9 @@
       body.appendChild(ioCard);
     }
 
-    shell.appendChild(body);
-    bg.innerHTML = '';
-    bg.appendChild(shell);
+    shell.appendChild(bodyScroll);
+    page.innerHTML = '';
+    page.appendChild(shell);
   }
 
   /* =====================================================================
@@ -1658,6 +1561,7 @@
      ===================================================================== */
   window.TMUsageMonitor = {
     open: openDashboardModal,
+    close: closeSpendingPage,
     getGlanceStats: function () {
       var s24 = computeRollingSummary(24 * 3600000);
       var s7d = computeRollingSummary(7 * 86400000);
@@ -1675,20 +1579,8 @@
     rescan: function () { syncAllChatsFromIDB(true); }
   };
 
-  function startCountdownLoop() {
-    if (countdownTimer) return;
-    countdownTimer = setInterval(function () {
-      if (moduleEnabled) updateCachePillAndWarnings();
-    }, 1000);
-  }
-
-  function stopCountdownLoop() {
-    if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
-  }
-
   function teardown() {
-    stopCountdownLoop();
-    [RAIL_BTN_ID, CACHE_PILL_ID, WARN_BADGE_ID, SOFT_CONFIRM_ID, TOAST_ID, MODAL_ID].forEach(function (id) {
+    [RAIL_BTN_ID, SOFT_CONFIRM_ID, TOAST_ID, PAGE_ID, 'tm-usage-cache-pill', 'tm-usage-cold-warn-badge'].forEach(function (id) {
       var n = document.getElementById(id);
       if (n) n.remove();
     });
@@ -1700,21 +1592,17 @@
       installNonInvasiveFetchTap();
       ensureStyle();
       mountLeftSidebarButton();
-      startCountdownLoop();
+      /* Fast single-chat sync only on boot (<1ms) — full 300-chat scan runs lazily ONLY when you open Spending! */
       syncActiveChatFromIDB();
-      /* Light background historical hydrate once on boot so Rolling 24h / 7d is immediately populated */
-      setTimeout(function () { syncAllChatsFromIDB(false); }, 1200);
       if (cfg.orSyncEnabled && cfg.orApiKey) {
-        setTimeout(function () { fetchOpenRouterLiveStats(false); }, 2000);
+        setTimeout(function () { fetchOpenRouterLiveStats(false); }, 2500);
       }
       if (Core) {
         Core.onDomChange('tm-usage-monitor', function () {
-          mountLeftSidebarButton();
-          updateCachePillAndWarnings();
-        }, { debounce: 350, pauseDuringStream: true });
+          if (!document.getElementById(RAIL_BTN_ID)) mountLeftSidebarButton();
+        }, { debounce: 600, pauseDuringStream: true });
         Core.onChatChange('tm-usage-monitor', function () {
-          midThreadEditRisk = { active: false, turnsBack: 0, estUsd: 0, ts: 0 };
-          setTimeout(function () { syncActiveChatFromIDB(); }, 250);
+          setTimeout(function () { syncActiveChatFromIDB(); }, 300);
         });
       }
     } else {

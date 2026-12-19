@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.5.0';
+  var VERSION = '2.5.1';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -555,38 +555,6 @@
     return false;
   }
 
-  /* Suppress TypingMind's random native "List some more" follow-up suggestion pill */
-  function suppressListSomeMoreButtons() {
-    var scopes = [
-      document.querySelector('[data-element-id="chat-space-middle-part"]'),
-      document.querySelector('[data-element-id="chat-space-end-part"]')
-    ];
-    for (var s = 0; s < scopes.length; s++) {
-      var root = scopes[s];
-      if (!root) continue;
-      var btns = root.querySelectorAll('button:not([data-tm-hidden-lsm="1"])');
-      for (var i = 0; i < btns.length; i++) {
-        var b = btns[i];
-        if (b.closest('[data-tm-ui="1"]')) continue;
-        var txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
-        if (/^list\s+some\s+more[.!?…]*$/i.test(txt)) {
-          b.setAttribute('data-tm-hidden-lsm', '1');
-          b.style.setProperty('display', 'none', 'important');
-          var par = b.parentElement;
-          if (par && par !== root && !par.closest('[data-element-id="response-block"]')) {
-            var anyVisibleSibling = Array.from(par.children).some(function (ch) {
-              return ch !== b && ch.getAttribute('data-tm-hidden-lsm') !== '1' && ch.style.display !== 'none';
-            });
-            if (!anyVisibleSibling) {
-              par.setAttribute('data-tm-hidden-lsm', '1');
-              par.style.setProperty('display', 'none', 'important');
-            }
-          }
-        }
-      }
-    }
-  }
-
   /* --- Single Shared Smart DOM Observer & Chat Switch Dispatcher --- */
   var domSubscribers = {};
   var chatSubscribers = {};
@@ -608,7 +576,6 @@
 
   function scheduleSubscribers() {
     notifyChatChangeIfNeeded();
-    suppressListSomeMoreButtons();
     var streaming = isAIStreaming() || mutationBurstCount > 12;
     Object.keys(domSubscribers).forEach(function (id) {
       var sub = domSubscribers[id];
@@ -975,6 +942,8 @@
     '.tm-hub-adv { border-top: 1px solid rgba(255,255,255,0.1); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }',
     '.tm-hub-input { width: 100%; box-sizing: border-box; padding: 5px 7px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: #09090b; color: #e4e4e7; font-size: 11px; }',
     '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }',
+    /* Pure-CSS instant zero-CPU suppression for TypingMind's random "List more" quick button */
+    'button[data-element-id="list-more-button"], button[data-element-key="list-more"] { display: none !important; }',
     /* Balanced centered reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric left gutter skew) */
     '@media (max-width: 768px) {',
     '  .dynamic-chat-content-container { padding-left: 10px !important; padding-right: 10px !important; }',
@@ -2266,7 +2235,6 @@
     syncLazySplitButton();
     if (Object.keys(composerButtons).length > 0) ensureComposerDock();
     syncLazyDocxButton();
-    suppressListSomeMoreButtons();
   }
 
   onDomChange('tm-core-dock', syncAllDocks, { debounce: 260, pauseDuringStream: true });
