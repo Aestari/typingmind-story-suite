@@ -84,6 +84,10 @@
     '.tm-bp-mini-action.opt.active { border-color: rgba(56, 189, 248, 0.65); background: rgba(14, 165, 233, 0.22); color: #7dd3fc; }',
     '.tm-bp-mini-action.reset { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }',
     '.tm-bp-mini-action.update { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }',
+    '.tm-bp-mini-action.jump { border-color: rgba(56, 189, 248, 0.48); color: #7dd3fc; background: rgba(14, 165, 233, 0.14); }',
+    '.tm-bp-mini-action.jump:hover { background: rgba(14, 165, 233, 0.28); color: #e0f2fe; }',
+    '@keyframes tmBpJumpFlash { 0% { box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.85); background-color: rgba(56, 189, 248, 0.22); } 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); } }',
+    '.tm-bp-jump-flash { animation: tmBpJumpFlash 1.8s ease-out; border-radius: 6px; }',
     '.tm-bp-diff-para { margin: 0 0 1em 0; line-height: inherit; }',
     '.tm-bp-diff-para:last-child { margin-bottom: 0; }',
     '.tm-bp-diff-italic { font-style: italic; }',
@@ -1083,48 +1087,65 @@
     }
     origSpan.appendChild(origCopy);
 
-    if (!isUpdatedPill && !isOrphanedPill) {
+    if (!isOrphanedPill) {
       var actionsWrap = document.createElement('span');
       actionsWrap.className = 'tm-bp-preview-actions';
 
-      if (Array.isArray(rec.options) && rec.options.length > 1) {
-        rec.options.forEach(function (optTxt, optIdx) {
-          var optSwitchBtn = document.createElement('button');
-          optSwitchBtn.type = 'button';
-          optSwitchBtn.className = 'tm-bp-mini-action opt' + (rec.selectedOptionIndex === optIdx ? ' active' : '');
-          optSwitchBtn.textContent = 'Opt ' + (optIdx + 1);
-          optSwitchBtn.title = stripTurnHeaderNoise(optTxt).slice(0, 120);
-          optSwitchBtn.onclick = function (ev) {
-            ev.stopPropagation();
-            switchPatchedOption(rec, optIdx, el);
-          };
-          actionsWrap.appendChild(optSwitchBtn);
-        });
-      }
+      if (!isUpdatedPill) {
+        if (Array.isArray(rec.options) && rec.options.length > 1) {
+          rec.options.forEach(function (optTxt, optIdx) {
+            var optSwitchBtn = document.createElement('button');
+            optSwitchBtn.type = 'button';
+            optSwitchBtn.className = 'tm-bp-mini-action opt' + (rec.selectedOptionIndex === optIdx ? ' active' : '');
+            optSwitchBtn.textContent = 'Opt ' + (optIdx + 1);
+            optSwitchBtn.title = stripTurnHeaderNoise(optTxt).slice(0, 120);
+            optSwitchBtn.onclick = function (ev) {
+              ev.stopPropagation();
+              switchPatchedOption(rec, optIdx, el);
+            };
+            actionsWrap.appendChild(optSwitchBtn);
+          });
+        }
 
-      var resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'tm-bp-mini-action reset';
-      resetBtn.textContent = 'Reset';
-      resetBtn.onclick = function (ev) {
-        ev.stopPropagation();
-        runHandsOffResetOrUpdate('reset', rec, el, rec.originTurnIndex || 0);
-      };
-      actionsWrap.appendChild(resetBtn);
+        var resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'tm-bp-mini-action reset';
+        resetBtn.textContent = 'Reset';
+        resetBtn.onclick = function (ev) {
+          ev.stopPropagation();
+          runHandsOffResetOrUpdate('reset', rec, el, rec.originTurnIndex || 0);
+        };
+        actionsWrap.appendChild(resetBtn);
+
+        if (!isPatchAns) {
+          var updateBtn = document.createElement('button');
+          updateBtn.type = 'button';
+          updateBtn.className = 'tm-bp-mini-action update';
+          updateBtn.textContent = 'Update';
+          updateBtn.onclick = function (ev) {
+            ev.stopPropagation();
+            runHandsOffResetOrUpdate('update', rec, el, rec.originTurnIndex || 0);
+          };
+          actionsWrap.appendChild(updateBtn);
+        }
+      }
 
       if (!isPatchAns) {
-        var updateBtn = document.createElement('button');
-        updateBtn.type = 'button';
-        updateBtn.className = 'tm-bp-mini-action update';
-        updateBtn.textContent = 'Update';
-        updateBtn.onclick = function (ev) {
+        var goPromptBtn = document.createElement('button');
+        goPromptBtn.type = 'button';
+        goPromptBtn.className = 'tm-bp-mini-action jump';
+        goPromptBtn.textContent = '💬 Go to Prompt';
+        goPromptBtn.title = 'Jump to the inline patch prompt & answer that created this edit';
+        goPromptBtn.onclick = function (ev) {
           ev.stopPropagation();
-          runHandsOffResetOrUpdate('update', rec, el, rec.originTurnIndex || 0);
+          jumpToPatchPromptForRecord(rec, el);
         };
-        actionsWrap.appendChild(updateBtn);
+        actionsWrap.appendChild(goPromptBtn);
       }
 
-      origSpan.appendChild(actionsWrap);
+      if (actionsWrap.children.length > 0) {
+        origSpan.appendChild(actionsWrap);
+      }
     }
 
     pill.addEventListener('mouseenter', function () {
@@ -2262,6 +2283,199 @@
     }, typeof delayMs === 'number' ? delayMs : 40);
   }
 
+  /* =====================================================================
+     BIDIRECTIONAL JUMP NAVIGATION (Inline Patch <-> Patched Story Section)
+     ===================================================================== */
+  function flashAndScrollTo(targetEl) {
+    if (!targetEl) return;
+    try {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (e) {
+      try { targetEl.scrollIntoView(true); } catch (e2) {}
+    }
+    targetEl.classList.remove('tm-bp-jump-flash');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('tm-bp-jump-flash');
+    setTimeout(function () { targetEl.classList.remove('tm-bp-jump-flash'); }, 1900);
+  }
+
+  function buildProbeSlices(text) {
+    var norm = normalizeForMatch(stripTurnHeaderNoise(text || ''));
+    if (!norm || norm.length < 10) return [];
+    var out = [norm.slice(0, Math.min(48, norm.length))];
+    if (norm.length > 70) {
+      var mid = Math.floor(norm.length / 2) - 20;
+      out.push(norm.slice(Math.max(0, mid), Math.max(0, mid) + 44));
+      out.push(norm.slice(Math.max(0, norm.length - 44)));
+    }
+    return out.filter(function (s) { return s.length >= 12; });
+  }
+
+  function jumpToPatchedFromAnswer(answerBlockEl) {
+    if (!answerBlockEl) return false;
+    var aiBlocks = getAssistantMessageBlocks(true);
+    var ansIdx = aiBlocks.indexOf(answerBlockEl);
+    var ansText = readFastBlockText(answerBlockEl);
+    var promptText = getPrecedingPromptTextForBlock(answerBlockEl);
+    var ansNorm = normalizeForMatch(ansText);
+    var promptNorm = normalizeForMatch(promptText);
+
+    /* Collect candidate needle slices from the patch answer (targets, options, or full answer) and prompt original quotes */
+    var needles = [];
+    var parsedT = parseTargetSectionsFromRevision(ansText);
+    if (parsedT && parsedT.length) {
+      parsedT.forEach(function (sec) { needles = needles.concat(buildProbeSlices(sec.text)); });
+    }
+    var parsedOpts = parseOptionSectionsFromRevision(ansText);
+    if (parsedOpts && parsedOpts.length) {
+      parsedOpts.forEach(function (o) { needles = needles.concat(buildProbeSlices(o.text)); });
+    }
+    if (!needles.length) needles = needles.concat(buildProbeSlices(ansText));
+
+    /* Also check ledger records for this chat that match this patch prompt/answer */
+    var ck = getActiveChatKey();
+    var matchedOriginTurns = {};
+    var allRecs = patchedLedger.concat(updatedLedger);
+    allRecs.forEach(function (r) {
+      if (!r || r.chatKey !== ck) return;
+      var aProbe = normalizeForMatch(r.anchor || r.patchedSnippet || '').slice(0, 36);
+      var oProbe = normalizeForMatch(r.originalQuote || '').slice(0, 36);
+      var hitAns = aProbe.length >= 12 && ansNorm.indexOf(aProbe) !== -1;
+      var hitPrompt = oProbe.length >= 12 && promptNorm.indexOf(oProbe) !== -1;
+      if (hitAns || hitPrompt) {
+        if (aProbe.length >= 12) needles.unshift(aProbe);
+        if (typeof r.originTurnIndex === 'number' && r.originTurnIndex >= 0) {
+          matchedOriginTurns[r.originTurnIndex] = true;
+        }
+      }
+    });
+
+    /* Scan earlier story turns for a marked patched highlight first, then fallback to paragraph text match */
+    var bestMark = null;
+    var bestBlock = null;
+    var bestPara = null;
+    var bestParaBlock = null;
+
+    var limitIdx = ansIdx > 0 ? ansIdx : aiBlocks.length;
+    for (var i = 0; i < limitIdx; i++) {
+      var blk = aiBlocks[i];
+      if (!blk || blk === answerBlockEl || isPatchAnswerBlock(blk)) continue;
+
+      var marks = blk.querySelectorAll('.tm-bp-patched-block, em.tm-bp-patched-italic');
+      for (var m = 0; m < marks.length; m++) {
+        var mk = marks[m];
+        var mkNorm = normalizeForMatch(getCleanBlockText(mk));
+        var pill = mk.querySelector('.tm-bp-patched-pill');
+        var origQ = pill && pill.dataset && pill.dataset.originalQuote ? normalizeForMatch(pill.dataset.originalQuote).slice(0, 36) : '';
+        var matched = (origQ.length >= 12 && promptNorm.indexOf(origQ) !== -1) ||
+          needles.some(function (n) { return mkNorm.indexOf(n) !== -1; });
+        if (matched) {
+          bestMark = mk;
+          bestBlock = blk;
+          break;
+        }
+      }
+      if (bestMark) break;
+
+      if (!bestPara) {
+        var paras = blk.querySelectorAll('p, li, blockquote');
+        for (var p = 0; p < paras.length; p++) {
+          var pNorm = normalizeForMatch(getCleanBlockText(paras[p]));
+          if (needles.some(function (n) { return pNorm.indexOf(n) !== -1; })) {
+            bestPara = paras[p];
+            bestParaBlock = blk;
+            break;
+          }
+        }
+      }
+    }
+
+    var finalTarget = bestMark || bestPara;
+    var finalBlock = bestBlock || bestParaBlock;
+
+    /* Final fallback: if ledger knew the origin turn index, jump to that turn */
+    if (!finalTarget) {
+      var knownKeys = Object.keys(matchedOriginTurns);
+      if (knownKeys.length) {
+        var idx0 = parseInt(knownKeys[0], 10);
+        if (aiBlocks[idx0]) {
+          finalBlock = aiBlocks[idx0];
+          finalTarget = finalBlock.querySelector('.tm-bp-patched-block, em.tm-bp-patched-italic') || finalBlock;
+        }
+      }
+    }
+
+    if (!finalTarget) {
+      showToast('Could not locate a patched passage for this turn yet (apply the patch first or Rescan).', 2800);
+      return false;
+    }
+
+    if (finalBlock && window.TMTurnFolder && typeof window.TMTurnFolder.setTurnFolded === 'function') {
+      window.TMTurnFolder.setTurnFolded(finalBlock, false);
+    }
+    setTimeout(function () { flashAndScrollTo(finalTarget); }, 40);
+    return true;
+  }
+
+  function jumpToPatchPromptForRecord(rec, sourceEl) {
+    var aiBlocks = getAssistantMessageBlocks(true);
+    var srcBlock = sourceEl ? sourceEl.closest('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]') : null;
+    var srcIdx = srcBlock ? aiBlocks.indexOf(srcBlock) : -1;
+
+    var patchProbes = buildProbeSlices((rec && (rec.patchedSnippet || rec.anchor)) || (sourceEl ? getCleanBlockText(sourceEl) : ''));
+    var origProbes = buildProbeSlices(rec && rec.originalQuote);
+    var optProbes = [];
+    if (rec && Array.isArray(rec.options)) {
+      rec.options.forEach(function (o) { optProbes = optProbes.concat(buildProbeSlices(o)); });
+    }
+
+    var bestAns = null;
+    var bestScore = 0;
+
+    for (var i = aiBlocks.length - 1; i >= 0; i--) {
+      var blk = aiBlocks[i];
+      if (!blk || blk === srcBlock) continue;
+      var promptTxt = getPrecedingPromptTextForBlock(blk);
+      var isPatchPair = isPatchAnswerBlock(blk) || (blk.dataset && blk.dataset.tmTfPatch === '1') || (window.TMCore && window.TMCore.isPatchPromptText && window.TMCore.isPatchPromptText(promptTxt));
+      if (!isPatchPair) continue;
+
+      var ansNorm = normalizeForMatch(readFastBlockText(blk));
+      var prNorm = normalizeForMatch(promptTxt);
+      var score = 0;
+      patchProbes.forEach(function (p) { if (ansNorm.indexOf(p) !== -1) score += 5; });
+      origProbes.forEach(function (o) { if (prNorm.indexOf(o) !== -1) score += 4; });
+      optProbes.forEach(function (op) { if (ansNorm.indexOf(op) !== -1) score += 3; });
+      if (srcIdx >= 0 && i > srcIdx && score > 0) score += 1;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestAns = blk;
+      }
+    }
+
+    if (!bestAns) {
+      showToast('Could not find the matching inline patch prompt in this thread.', 2600);
+      return false;
+    }
+
+    /* Auto-unfold the matched Patch Answer (which also reveals its paired Patch Prompt!) */
+    if (window.TMTurnFolder && typeof window.TMTurnFolder.setTurnFolded === 'function') {
+      window.TMTurnFolder.setTurnFolded(bestAns, false);
+    }
+
+    var pairedPromptEl = bestAns._tmTfPairedPromptEl || null;
+    setTimeout(function () {
+      flashAndScrollTo(pairedPromptEl || bestAns);
+      if (pairedPromptEl) {
+        bestAns.classList.remove('tm-bp-jump-flash');
+        void bestAns.offsetWidth;
+        bestAns.classList.add('tm-bp-jump-flash');
+        setTimeout(function () { bestAns.classList.remove('tm-bp-jump-flash'); }, 1900);
+      }
+    }, 55);
+    return true;
+  }
+
   window.TMBranchPatcher = {
     setOriginBatch: setOriginBatch,
     appendToLastPrompt: appendToLastPromptBranch,
@@ -2271,7 +2485,9 @@
     setBranchAppendMode: setBranchAppendMode,
     isBranchAppendMode: isBranchAppendMode,
     clearSelectedPatch: clearSelectedOrTargetedPatch,
-    rescan: runManualRescan
+    rescan: runManualRescan,
+    jumpToPatched: jumpToPatchedFromAnswer,
+    jumpToPatchPrompt: jumpToPatchPromptForRecord
   };
 
   function boot() {

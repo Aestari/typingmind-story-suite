@@ -675,19 +675,28 @@
     var css = [
       '.tm-tf-header-strip { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0; margin-bottom: 4px; background: transparent; border: none; font-size: 11px; color: #a1a1aa; user-select: none; }',
       '.tm-tf-header-strip .tm-tf-left-info { display: none; align-items: center; gap: 6px; flex: 1; min-width: 0; }',
+      '.tm-tf-strip-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }',
       '.tm-tf-header-strip.is-folded { justify-content: space-between; padding: 4px 9px; margin-bottom: 0; border-radius: 7px; background: #141418; border: 1px solid rgba(56, 189, 248, 0.32); color: #e4e4e7; cursor: pointer; }',
       '.tm-tf-header-strip.is-folded .tm-tf-left-info { display: flex; }',
       '.tm-tf-header-strip.is-folded:hover { background: #1c1c22; border-color: rgba(56, 189, 248, 0.55); }',
       '.tm-tf-header-strip.is-folded.is-patch-turn { border-color: rgba(251, 191, 36, 0.35); }',
-      '.tm-tf-toggle-btn { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.14); background: rgba(39, 39, 42, 0.72); color: #a1a1aa; font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: color 0.14s, background-color 0.14s, border-color 0.14s; }',
-      '.tm-tf-toggle-btn:hover { background: #3f3f46; color: #f4f4f5; border-color: rgba(255,255,255,0.28); }',
-      '.tm-tf-header-strip.is-folded .tm-tf-toggle-btn { padding: 2px 7px; font-size: 10.5px; background: #27272a; color: #e4e4e7; }',
+      '.tm-tf-toggle-btn, .tm-tf-jump-btn { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.14); background: rgba(39, 39, 42, 0.72); color: #a1a1aa; font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: color 0.14s, background-color 0.14s, border-color 0.14s; }',
+      '.tm-tf-toggle-btn:hover, .tm-tf-jump-btn:hover { background: #3f3f46; color: #f4f4f5; border-color: rgba(255,255,255,0.28); }',
+      '.tm-tf-jump-btn { border-color: rgba(52, 211, 153, 0.42); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }',
+      '.tm-tf-jump-btn:hover { background: rgba(16, 185, 129, 0.28); color: #d1fae5; border-color: rgba(52, 211, 153, 0.7); }',
+      '.tm-tf-header-strip.is-folded .tm-tf-toggle-btn, .tm-tf-header-strip.is-folded .tm-tf-jump-btn { padding: 2px 7px; font-size: 10.5px; }',
+      '.tm-tf-header-strip.is-folded .tm-tf-toggle-btn { background: #27272a; color: #e4e4e7; }',
       '.tm-tf-badge-role { font-weight: 700; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; flex-shrink: 0; }',
       '.tm-tf-badge-role.user { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }',
       '.tm-tf-badge-role.ai { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }',
       '.tm-tf-badge-patch { font-weight: 700; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.4); flex-shrink: 0; }',
       '.tm-tf-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a1a1aa; font-style: italic; flex: 1 1 auto; min-width: 0; }',
-      '.tm-tf-folded-hidden { display: none !important; }'
+      '.tm-tf-folded-hidden { display: none !important; }',
+      /* Pure-CSS guarantee: hides Model pill (.tm-pml-v7-row), Rescan/Clear Patch (.tm-bp-turn-bar), and all turn content whenever folded */
+      '.tm-tf-turn-folded:not(:has(textarea)) > :not(.tm-tf-header-strip) { display: none !important; }',
+      /* Unified Inline Patch pair: hide paired Patch Prompt row cleanly when its Answer is folded, and hide redundant Prompt strip */
+      '.tm-tf-paired-prompt-hidden { display: none !important; }',
+      '.tm-tf-paired-prompt-strip-hidden { display: none !important; }'
     ].join('\n');
 
     function ensureStyle() {
@@ -704,18 +713,51 @@
       if (Core) Core.removeDockButton('tm-hub-readmode-btn');
     }
 
+    function getOuterTurnRow(innerEl) {
+      if (!innerEl) return null;
+      var root = document.querySelector('.dynamic-chat-content-container') || document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main') || document.body;
+      var best = innerEl;
+      var cur = innerEl.parentElement;
+      for (var up = 0; up < 7 && cur && cur !== root && cur !== document.body; up++) {
+        var aiC = cur.querySelectorAll('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]').length;
+        var uC = cur.querySelectorAll('[data-element-id="user-message"], [data-message-role="user"]').length;
+        if (aiC > 1 || uC > 1) break;
+        if (aiC >= 1 && uC >= 1 && !cur.matches('[data-element-id="response-block"]')) break;
+        best = cur;
+        cur = cur.parentElement;
+      }
+      return best;
+    }
+
     function setTurnFoldVisualState(container, strip, folded) {
-      if (!strip) return;
+      if (!container || !strip) return;
       strip.classList.toggle('is-folded', folded);
       var toggleBtn = strip.querySelector('.tm-tf-toggle-btn');
       if (toggleBtn) toggleBtn.textContent = folded ? '▸ Unfold' : '▾ Fold';
 
       var hasActiveEditor = !!container.querySelector('textarea');
+      var shouldHide = !!(folded && !hasActiveEditor);
+      container.classList.toggle('tm-tf-turn-folded', shouldHide);
+
       Array.from(container.children).forEach(function (child) {
         if (child === strip) return;
-        if (folded && !hasActiveEditor) child.classList.add('tm-tf-folded-hidden');
+        if (shouldHide) child.classList.add('tm-tf-folded-hidden');
         else child.classList.remove('tm-tf-folded-hidden');
       });
+
+      /* Sync paired Inline Patch Prompt row with its controlling Answer */
+      var pairedRow = container._tmTfPairedPromptRow;
+      var pairedEl = container._tmTfPairedPromptEl;
+      if (pairedRow) {
+        var promptEditing = !!(pairedRow.querySelector && pairedRow.querySelector('textarea'));
+        pairedRow.classList.toggle('tm-tf-paired-prompt-hidden', shouldHide && !promptEditing);
+      }
+      if (pairedEl) {
+        pairedEl.classList.remove('tm-tf-turn-folded');
+        Array.from(pairedEl.children).forEach(function (ch) {
+          ch.classList.remove('tm-tf-folded-hidden');
+        });
+      }
     }
 
     function isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview) {
@@ -773,107 +815,187 @@
         var overrides = getChatOverrides();
         var userSeq = 0;
         var aiSeq = 0;
-        var prevWasPatchPrompt = false;
 
-        combined.forEach(function (item) {
+        /* Pass 1: resolve patch status and pair each Inline Patch Prompt with its following Patch Answer */
+        var metaList = combined.map(function (item) {
           var seq = item.role === 'user' ? (++userSeq) : (++aiSeq);
           var existingStrip = item.el.querySelector(':scope > .tm-tf-header-strip');
           var turnKey = item.el.dataset.tmTfKey;
           var isPatch = item.el.dataset.tmTfPatch === '1';
+          return {
+            role: item.role,
+            el: item.el,
+            seq: seq,
+            existingStrip: existingStrip,
+            turnKey: turnKey,
+            isPatch: isPatch,
+            txt: '',
+            pairedPromptItem: null,
+            controlledByAnswer: false
+          };
+        });
 
-          /* Re-evaluate patch status on first render, when forced (e.g. Read Mode toggled), or when preceding prompt was a patch */
-          if (!existingStrip || !turnKey || forceRecheck || (item.role === 'ai' && prevWasPatchPrompt && !isPatch)) {
-            var txt = getCleanText(item.el);
-            if (!txt) return;
-
-            isPatch = item.role === 'user' ? isPatchText(txt) : (isPatchText(txt) || prevWasPatchPrompt);
-            if (!turnKey) {
-              turnKey = item.role + ':' + seq + ':' + txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
-              item.el.dataset.tmTfKey = turnKey;
+        var prevWasPatchPrompt = false;
+        metaList.forEach(function (m, idx) {
+          var needText = !m.existingStrip || !m.turnKey || forceRecheck || (m.role === 'ai' && prevWasPatchPrompt && !m.isPatch);
+          if (needText) {
+            m.txt = getCleanText(m.el);
+            if (m.txt) {
+              m.isPatch = m.role === 'user' ? isPatchText(m.txt) : (isPatchText(m.txt) || prevWasPatchPrompt);
+              if (!m.turnKey) {
+                m.turnKey = m.role + ':' + m.seq + ':' + m.txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
+                m.el.dataset.tmTfKey = m.turnKey;
+              }
+              m.el.dataset.tmTfPatch = m.isPatch ? '1' : '0';
             }
-            item.el.dataset.tmTfPatch = isPatch ? '1' : '0';
+          }
+          if (m.role === 'ai' && idx > 0 && metaList[idx - 1].role === 'user' && metaList[idx - 1].isPatch) {
+            m.isPatch = true;
+            m.el.dataset.tmTfPatch = '1';
+            m.pairedPromptItem = metaList[idx - 1];
+            metaList[idx - 1].controlledByAnswer = true;
+          }
+          prevWasPatchPrompt = (m.role === 'user' && m.isPatch);
+        });
 
-            if (existingStrip) {
-              existingStrip.classList.toggle('is-patch-turn', isPatch);
-              var leftInfo = existingStrip.querySelector('.tm-tf-left-info');
-              if (isPatch && leftInfo && !leftInfo.querySelector('.tm-tf-badge-patch')) {
-                var pBadge = document.createElement('span');
-                pBadge.className = 'tm-tf-badge-patch';
-                pBadge.textContent = '🩹 Inline Patch';
-                var roleB = leftInfo.querySelector('.tm-tf-badge-role');
-                if (roleB && roleB.nextSibling) leftInfo.insertBefore(pBadge, roleB.nextSibling);
-                else leftInfo.appendChild(pBadge);
-              }
-            } else {
-              var strip = document.createElement('div');
-              strip.className = 'tm-tf-header-strip' + (isPatch ? ' is-patch-turn' : '');
-              markUI(strip);
+        /* Pass 2: mount strips, wire unified Answer-controlled fold, and add Go to Patched on Inline Patch Answers */
+        metaList.forEach(function (m) {
+          /* Reset stale pairing links cleanly before re-linking */
+          m.el._tmTfPairedPromptEl = null;
+          m.el._tmTfPairedPromptRow = null;
+          var ownOuterRow = getOuterTurnRow(m.el);
+          if (ownOuterRow && !m.controlledByAnswer) {
+            ownOuterRow.classList.remove('tm-tf-paired-prompt-hidden');
+          }
 
-              var leftGroup = document.createElement('div');
-              leftGroup.className = 'tm-tf-left-info';
+          if (!m.existingStrip) {
+            var txt = m.txt || getCleanText(m.el);
+            if (!txt) return;
+            if (!m.turnKey) {
+              m.turnKey = m.role + ':' + m.seq + ':' + txt.slice(0, 40).toLowerCase().replace(/\s+/g, ' ');
+              m.el.dataset.tmTfKey = m.turnKey;
+            }
+            var strip = document.createElement('div');
+            strip.className = 'tm-tf-header-strip' + (m.isPatch ? ' is-patch-turn' : '');
+            markUI(strip);
 
-              var roleBadge = document.createElement('span');
-              roleBadge.className = 'tm-tf-badge-role ' + item.role;
-              roleBadge.textContent = item.role === 'user' ? ('Prompt #' + seq) : ('Reply #' + seq);
-              leftGroup.appendChild(roleBadge);
+            var leftGroup = document.createElement('div');
+            leftGroup.className = 'tm-tf-left-info';
 
-              if (isPatch) {
-                var patchBadge = document.createElement('span');
-                patchBadge.className = 'tm-tf-badge-patch';
-                patchBadge.textContent = '🩹 Inline Patch';
-                leftGroup.appendChild(patchBadge);
-              }
+            var roleBadge = document.createElement('span');
+            roleBadge.className = 'tm-tf-badge-role ' + m.role;
+            roleBadge.textContent = m.role === 'user' ? ('Prompt #' + m.seq) : ('Reply #' + m.seq);
+            leftGroup.appendChild(roleBadge);
 
-              var preview = document.createElement('span');
-              preview.className = 'tm-tf-preview';
-              preview.textContent = txt.replace(/\s+/g, ' ').slice(0, 95) + (txt.length > 95 ? '…' : '');
-              leftGroup.appendChild(preview);
+            if (m.isPatch) {
+              var patchBadge = document.createElement('span');
+              patchBadge.className = 'tm-tf-badge-patch';
+              patchBadge.textContent = '🩹 Inline Patch';
+              leftGroup.appendChild(patchBadge);
+            }
 
-              var btn = document.createElement('button');
-              btn.type = 'button';
-              btn.className = 'tm-tf-toggle-btn';
+            var preview = document.createElement('span');
+            preview.className = 'tm-tf-preview';
+            preview.textContent = txt.replace(/\s+/g, ' ').slice(0, 95) + (txt.length > 95 ? '…' : '');
+            leftGroup.appendChild(preview);
 
-              (function (capturedEl, capturedKey, capturedStrip) {
-                btn.addEventListener('click', function (e) {
+            var rightActs = document.createElement('div');
+            rightActs.className = 'tm-tf-strip-actions';
+
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'tm-tf-toggle-btn';
+
+            (function (capturedEl, capturedKey, capturedStrip) {
+              btn.addEventListener('click', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                var ov = getChatOverrides();
+                var currentlyFolded = capturedStrip.classList.contains('is-folded');
+                var nextFolded = !currentlyFolded;
+                ov[capturedKey] = nextFolded;
+                persistOverrides();
+                setTurnFoldVisualState(capturedEl, capturedStrip, nextFolded);
+              });
+              capturedStrip.addEventListener('click', function (e) {
+                if (e.target && e.target.closest && e.target.closest('.tm-tf-toggle-btn, .tm-tf-jump-btn')) return;
+                if (capturedStrip.classList.contains('is-folded')) {
                   e.preventDefault();
                   e.stopPropagation();
-                  e.stopImmediatePropagation();
                   var ov = getChatOverrides();
-                  var currentlyFolded = capturedStrip.classList.contains('is-folded');
-                  var nextFolded = !currentlyFolded;
-                  ov[capturedKey] = nextFolded;
+                  ov[capturedKey] = false;
                   persistOverrides();
-                  setTurnFoldVisualState(capturedEl, capturedStrip, nextFolded);
-                });
-                capturedStrip.addEventListener('click', function (e) {
-                  if (e.target && e.target.closest && e.target.closest('.tm-tf-toggle-btn')) return;
-                  if (capturedStrip.classList.contains('is-folded')) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    var ov = getChatOverrides();
-                    ov[capturedKey] = false;
-                    persistOverrides();
-                    setTurnFoldVisualState(capturedEl, capturedStrip, false);
-                  }
-                });
-              })(item.el, turnKey, strip);
+                  setTurnFoldVisualState(capturedEl, capturedStrip, false);
+                }
+              });
+            })(m.el, m.turnKey, strip);
 
-              strip.appendChild(leftGroup);
-              strip.appendChild(btn);
-              item.el.insertBefore(strip, item.el.firstChild);
-              existingStrip = strip;
+            rightActs.appendChild(btn);
+            strip.appendChild(leftGroup);
+            strip.appendChild(rightActs);
+            m.el.insertBefore(strip, m.el.firstChild);
+            m.existingStrip = strip;
+          } else {
+            m.existingStrip.classList.toggle('is-patch-turn', m.isPatch);
+            var leftInfo = m.existingStrip.querySelector('.tm-tf-left-info');
+            if (m.isPatch && leftInfo && !leftInfo.querySelector('.tm-tf-badge-patch')) {
+              var pBadge = document.createElement('span');
+              pBadge.className = 'tm-tf-badge-patch';
+              pBadge.textContent = '🩹 Inline Patch';
+              var roleB = leftInfo.querySelector('.tm-tf-badge-role');
+              if (roleB && roleB.nextSibling) leftInfo.insertBefore(pBadge, roleB.nextSibling);
+              else leftInfo.appendChild(pBadge);
             }
           }
 
-          if (item.role === 'user') prevWasPatchPrompt = isPatch;
-          else prevWasPatchPrompt = false;
+          /* Ensure right-side "↗ Go to Patched" button exists on Inline Patch Answers */
+          if (m.role === 'ai' && m.isPatch && m.existingStrip) {
+            var actsBox = m.existingStrip.querySelector('.tm-tf-strip-actions') || m.existingStrip;
+            if (!actsBox.querySelector('.tm-tf-jump-btn')) {
+              var jumpBtn = document.createElement('button');
+              jumpBtn.type = 'button';
+              jumpBtn.className = 'tm-tf-jump-btn';
+              jumpBtn.textContent = '↗ Go to Patched';
+              jumpBtn.title = 'Jump straight to the patched highlight in your story';
+              (function (capturedAnsEl) {
+                jumpBtn.addEventListener('click', function (e) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.stopImmediatePropagation();
+                  if (window.TMBranchPatcher && typeof window.TMBranchPatcher.jumpToPatched === 'function') {
+                    window.TMBranchPatcher.jumpToPatched(capturedAnsEl);
+                  } else if (Core && Core.showToast) {
+                    Core.showToast('Branch Patcher is still loading...', 2000);
+                  }
+                });
+              })(m.el);
+              var tBtn = actsBox.querySelector('.tm-tf-toggle-btn');
+              if (tBtn) actsBox.insertBefore(jumpBtn, tBtn);
+              else actsBox.appendChild(jumpBtn);
+            }
+          }
+
+          /* If this Prompt is paired with a Patch Answer, hide its own fold strip (Answer controls both!) */
+          if (m.controlledByAnswer && m.existingStrip) {
+            m.existingStrip.classList.add('tm-tf-paired-prompt-strip-hidden');
+            m.el.classList.remove('tm-tf-turn-folded');
+            return;
+          } else if (m.existingStrip) {
+            m.existingStrip.classList.remove('tm-tf-paired-prompt-strip-hidden');
+          }
+
+          if (m.pairedPromptItem) {
+            m.el._tmTfPairedPromptEl = m.pairedPromptItem.el;
+            m.el._tmTfPairedPromptRow = getOuterTurnRow(m.pairedPromptItem.el);
+          }
 
           /* Never auto-fold an inline patch reply while it is the latest AI reply or still has an unapplied Patch button! */
-          var pendingPatchBtn = item.role === 'ai' && hasUnappliedPatchButton(item.el);
-          if (item.role === 'ai') item.el.dataset.tmTfPending = pendingPatchBtn ? '1' : '0';
-          var keepOpenForReview = item.role === 'ai' && isPatch && (seq === aiBlocks.length || pendingPatchBtn);
-          var folded = isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview);
-          setTurnFoldVisualState(item.el, existingStrip, folded);
+          var pendingPatchBtn = m.role === 'ai' && hasUnappliedPatchButton(m.el);
+          if (m.role === 'ai') m.el.dataset.tmTfPending = pendingPatchBtn ? '1' : '0';
+          var keepOpenForReview = m.role === 'ai' && m.isPatch && (m.seq === aiBlocks.length || pendingPatchBtn);
+          var folded = isTurnFolded(m.turnKey, m.isPatch, overrides, keepOpenForReview);
+          setTurnFoldVisualState(m.el, m.existingStrip, folded);
         });
       } finally {
         isRendering = false;
@@ -881,12 +1003,24 @@
     }
 
     function teardownFolders() {
-      document.querySelectorAll('.tm-tf-folded-hidden').forEach(function (n) {
-        n.classList.remove('tm-tf-folded-hidden');
+      document.querySelectorAll('.tm-tf-folded-hidden, .tm-tf-turn-folded, .tm-tf-paired-prompt-hidden, .tm-tf-paired-prompt-strip-hidden').forEach(function (n) {
+        n.classList.remove('tm-tf-folded-hidden', 'tm-tf-turn-folded', 'tm-tf-paired-prompt-hidden', 'tm-tf-paired-prompt-strip-hidden');
       });
       document.querySelectorAll('.tm-tf-header-strip').forEach(function (s) {
         s.remove();
       });
+    }
+
+    function setTurnFoldedByEl(blockEl, folded) {
+      if (!blockEl) return false;
+      var strip = blockEl.querySelector(':scope > .tm-tf-header-strip');
+      var turnKey = blockEl.dataset && blockEl.dataset.tmTfKey;
+      if (!strip || !turnKey) return false;
+      var ov = getChatOverrides();
+      ov[turnKey] = !!folded;
+      persistOverrides();
+      setTurnFoldVisualState(blockEl, strip, !!folded);
+      return true;
     }
 
     function setReadMode(enabled) {
@@ -896,7 +1030,7 @@
       persistOverrides();
       renderTurnFolders(true);
       if (Core) {
-        var foldedNow = document.querySelectorAll('.tm-tf-header-strip.is-folded').length;
+        var foldedNow = document.querySelectorAll('.tm-tf-header-strip.is-folded:not(.tm-tf-paired-prompt-strip-hidden)').length;
         Core.showToast(
           isReadMode
             ? ('📖 Read Mode ON — folded ' + foldedNow + ' patch turn(s)')
@@ -909,7 +1043,8 @@
     window.TMTurnFolder = {
       refresh: renderTurnFolders,
       setReadMode: setReadMode,
-      isReadMode: function () { return isReadMode; }
+      isReadMode: function () { return isReadMode; },
+      setTurnFolded: setTurnFoldedByEl
     };
 
     function setEnabled(on) {
