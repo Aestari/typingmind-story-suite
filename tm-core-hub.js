@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.6.6';
+  var VERSION = '2.6.7';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -1102,6 +1102,9 @@
       document.querySelector('[data-element-id="chat-space-end-part"] textarea') ||
       document.querySelector('[data-tm-input-pane="true"] textarea');
     if (composerTa && isElVisiblyOnScreen(composerTa)) return true;
+    /* Fallback for Full-Screen Mobile Book Read Mode where both top header & bottom composer are hidden */
+    var mid = document.querySelector('[data-element-id="chat-space-middle-part"]');
+    if (mid && isElVisiblyOnScreen(mid) && !document.getElementById('tm-usage-spending-page')) return true;
     return false;
   }
 

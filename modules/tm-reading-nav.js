@@ -413,12 +413,15 @@
       '#' + MOBILE_BTN_ID + ':hover, #' + MOBILE_BTN_ID + ':active { background: rgba(255,255,255,0.2); }',
       '#' + PANEL_ID + ' { position: fixed; top: 54px; right: 24px; width: 380px; max-height: 70vh; overflow-y: auto; background: #18181b; border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; box-shadow: 0 12px 28px rgba(0,0,0,0.75); z-index: 10002; padding: 5px; display: none; flex-direction: column; gap: 3px; }',
       '#' + PANEL_ID + '.open { display: flex; }',
+      '.tm-ch-header { font-size: 11px; font-weight: 700; color: #6ee7b7; padding: 4px 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.1); margin-bottom: 3px; display: flex; align-items: center; justify-content: space-between; }',
       '.tm-ch-item { text-align: left; padding: 6px 8px; border-radius: 6px; border: none; background: transparent; color: #e4e4e7; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }',
       '.tm-ch-item:hover { background: rgba(255,255,255,0.1); }',
       '.tm-ch-title { font-weight: 700; color: #38bdf8; font-size: 11px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
       '.tm-ch-txt { color: #a1a1aa; font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }',
       '@keyframes tmChFlash { 0% { outline: 2px solid #38bdf8; background-color: rgba(56, 189, 248, 0.14); } 100% { outline: 2px solid transparent; background-color: transparent; } }',
       '.tm-ch-highlight { animation: tmChFlash 1.8s ease-out; border-radius: 8px; }',
+      'body.tm-book-read-mode.tm-book-mobile #' + PANEL_ID + ' { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62vh; border-radius: 16px 16px 0 0; border-left: none; border-right: none; border-bottom: none; padding: 10px 10px max(14px, env(safe-area-inset-bottom, 14px)); box-sizing: border-box; }',
+      'body.tm-book-read-mode.tm-book-mobile .tm-ch-item { padding: 8px 10px; background: #27272a; margin-bottom: 2px; }',
       '@media (max-width: 960px) {',
       '  #' + DESKTOP_BTN_ID + ' { display: none !important; }',
       '  #' + MOBILE_BTN_ID + ' { display: inline-flex !important; }',
@@ -474,6 +477,48 @@
       });
     }
 
+    function extractHeadingFromAiBlock(block) {
+      if (!block) return '';
+      var headings = block.querySelectorAll('h1, h2, h3, h4');
+      for (var h = 0; h < headings.length; h++) {
+        if (headings[h].closest('button, details, summary, [data-tm-ui="1"]')) continue;
+        var hText = (headings[h].textContent || '').replace(/\s+/g, ' ').trim();
+        if (hText.length > 0 && hText.length <= 90) return hText;
+      }
+      var paragraphs = block.querySelectorAll('p, li');
+      for (var p = 0; p < paragraphs.length; p++) {
+        var para = paragraphs[p];
+        if (para.closest('button, details, summary, [data-tm-ui="1"]')) continue;
+        var pText = getCleanText(para).replace(/\s+/g, ' ');
+        if (!pText) continue;
+        var boldEl = para.querySelector('strong, b');
+        if (boldEl) {
+          var bText = (boldEl.textContent || '').replace(/\s+/g, ' ').trim();
+          if (bText.length >= 2 && bText.length <= 90 && pText.indexOf(bText) === 0) return bText;
+        }
+        break;
+      }
+      return '';
+    }
+
+    function extractSnippetFromAiBlock(block, headingToSkip) {
+      if (!block) return '';
+      var paras = block.querySelectorAll('p, li');
+      for (var i = 0; i < paras.length; i++) {
+        var p = paras[i];
+        if (p.closest('button, details, summary, [data-tm-ui="1"]')) continue;
+        var t = getCleanText(p).replace(/\s+/g, ' ').trim();
+        if (!t || /^thought for\b/i.test(t)) continue;
+        if (headingToSkip && t === headingToSkip) continue;
+        if (headingToSkip && t.indexOf(headingToSkip) === 0 && t.length > headingToSkip.length + 6) {
+          t = t.slice(headingToSkip.length).replace(/^[\s:\-–—]+/, '').trim();
+        }
+        if (t.length >= 12) return t.length > 140 ? (t.slice(0, 140) + '...') : t;
+      }
+      var raw = getCleanText(block).replace(/\s+/g, ' ').trim();
+      return raw.length > 140 ? (raw.slice(0, 140) + '...') : raw;
+    }
+
     function findFollowingResponseHeading(promptEl, nextPromptEl) {
       var candidates = (Core ? Core.getAssistantBlocks() : []).filter(function (el) {
         if (!isAfter(promptEl, el)) return false;
@@ -481,32 +526,70 @@
         return true;
       });
       for (var i = 0; i < candidates.length; i++) {
-        var block = candidates[i];
-        var headings = block.querySelectorAll('h1, h2, h3, h4');
-        for (var h = 0; h < headings.length; h++) {
-          if (headings[h].closest('button, details, summary, [data-tm-ui="1"]')) continue;
-          var hText = (headings[h].textContent || '').replace(/\s+/g, ' ').trim();
-          if (hText.length > 0 && hText.length <= 90) return hText;
-        }
-        var paragraphs = block.querySelectorAll('p, li');
-        for (var p = 0; p < paragraphs.length; p++) {
-          var para = paragraphs[p];
-          if (para.closest('button, details, summary, [data-tm-ui="1"]')) continue;
-          var pText = getCleanText(para).replace(/\s+/g, ' ');
-          if (!pText) continue;
-          var boldEl = para.querySelector('strong, b');
-          if (boldEl) {
-            var bText = (boldEl.textContent || '').replace(/\s+/g, ' ').trim();
-            if (bText.length >= 2 && bText.length <= 90 && pText.indexOf(bText) === 0) return bText;
-          }
-          break;
-        }
+        var found = extractHeadingFromAiBlock(candidates[i]);
+        if (found) return found;
       }
       return '';
     }
 
     function populatePanel(panel) {
       panel.innerHTML = '';
+      var inBookMode = !!(window.TMTurnFolder && typeof window.TMTurnFolder.isBookReadMode === 'function' && window.TMTurnFolder.isBookReadMode());
+
+      /* In Book Read Mode: filter strictly to visible Story chapters (skipping hidden patches, tone/self-audit retries, audit reports & superseded drafts) */
+      if (inBookMode) {
+        var aiBlocks = Core ? Core.getAssistantBlocks() : Array.from(document.querySelectorAll('[data-element-id="ai-response"], [data-message-role="assistant"]'));
+        var storyBlocks = aiBlocks.filter(function (ab) {
+          var row = (ab.closest && (ab.closest('[class*="message-index-"]') || ab.closest('[data-element-id="response-block"]'))) || ab;
+          if (row.classList && row.classList.contains('tm-tf-book-hidden')) return false;
+          if (ab.dataset && ab.dataset.tmTfPatch === '1') return false;
+          return true;
+        });
+
+        var hdr = document.createElement('div');
+        hdr.className = 'tm-ch-header';
+        hdr.innerHTML = '<span>📖 Story Chapters (' + storyBlocks.length + ')</span><span style="font-size:10px;color:#94a3b8;font-weight:500;">Filtered for Read Mode</span>';
+        panel.appendChild(hdr);
+
+        if (storyBlocks.length === 0) {
+          var emptyStory = document.createElement('div');
+          emptyStory.style.cssText = 'padding: 10px; text-align: center; color: #a1a1aa; font-size: 11px;';
+          emptyStory.textContent = 'No story chapters found in this thread yet.';
+          panel.appendChild(emptyStory);
+          return;
+        }
+
+        storyBlocks.forEach(function (ab, idx) {
+          var heading = extractHeadingFromAiBlock(ab);
+          var snippet = extractSnippetFromAiBlock(ab, heading);
+          var isAlt = !!(ab.dataset && ab.dataset.tmTfNature === 'alt-plot');
+
+          var item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'tm-ch-item';
+
+          var title = document.createElement('span');
+          title.className = 'tm-ch-title';
+          title.textContent = (isAlt ? '🔀 ' : '') + (heading || ('Chapter ' + (idx + 1)));
+
+          var txt = document.createElement('span');
+          txt.className = 'tm-ch-txt';
+          txt.textContent = snippet || ('Story section ' + (idx + 1));
+
+          item.appendChild(title);
+          item.appendChild(txt);
+          item.addEventListener('click', function () {
+            ab.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            ab.classList.remove('tm-ch-highlight');
+            void ab.offsetWidth;
+            ab.classList.add('tm-ch-highlight');
+            panel.classList.remove('open');
+          });
+          panel.appendChild(item);
+        });
+        return;
+      }
+
       var prompts = getPrompts();
       if (prompts.length === 0) {
         var empty = document.createElement('div');
@@ -557,8 +640,9 @@
         document.addEventListener('click', function (e) {
           var dBtn = document.getElementById(DESKTOP_BTN_ID);
           var mBtn = document.getElementById(MOBILE_BTN_ID);
+          var fabChBtn = document.getElementById('tm-book-mobile-chapters-fab');
           if (!panel.classList.contains('open')) return;
-          if (!panel.contains(e.target) && (!dBtn || !dBtn.contains(e.target)) && (!mBtn || !mBtn.contains(e.target))) {
+          if (!panel.contains(e.target) && (!dBtn || !dBtn.contains(e.target)) && (!mBtn || !mBtn.contains(e.target)) && (!fabChBtn || !fabChBtn.contains(e.target))) {
             panel.classList.remove('open');
           }
         });
@@ -630,7 +714,12 @@
       }
     }
 
-    return { setEnabled: setEnabled };
+    return {
+      setEnabled: setEnabled,
+      isActive: function () { return active; },
+      togglePanel: togglePanel,
+      makeListIcon: makeListIcon
+    };
   })();
 
   /* =====================================================================
@@ -647,6 +736,8 @@
     var MOBILE_FAB_ID = 'tm-book-mobile-fab';
     var MOBILE_FAB_EXIT_ID = 'tm-book-mobile-exit-btn';
     var MOBILE_FAB_SPLIT_ID = 'tm-book-mobile-split-btn';
+    var MOBILE_CH_FAB_ID = 'tm-book-mobile-chapters-fab';
+    var MOBILE_CH_BTN_ID = 'tm-book-mobile-chapters-btn';
 
     function loadJSON(key, fallback) {
       try {
@@ -874,16 +965,19 @@
       /* Hide all editing chrome & reasoning "Thought for Xs" blocks while Book Read Mode is active so prose reads like a clean book */
       'body.tm-book-read-mode .tm-pml-v7-row, body.tm-book-read-mode .tm-bp-patched-pill, body.tm-book-read-mode .tm-bp-original-text, body.tm-book-read-mode .tm-bp-turn-bar, body.tm-book-read-mode .tm-tf-header-strip, body.tm-book-read-mode .tm-tf-book-thought-hidden { display: none !important; }',
       'body.tm-book-read-mode .tm-bp-patched-block { border-left: none !important; background: transparent !important; padding-left: 0 !important; }',
-      /* Full-screen Mobile Book Read Mode (folded & unfolded phones): hide bottom composer + toolbar so text stretches to the bottom edge */
-      'body.tm-book-read-mode.tm-book-mobile .tm-tf-book-mobile-hide-composer, body.tm-book-read-mode.tm-book-mobile #tm-sl-patch-queue-tray { display: none !important; }',
+      /* Full-screen Mobile Book Read Mode (folded & unfolded phones): hide top bar + bottom composer + toolbar so text stretches edge-to-edge */
+      'body.tm-book-read-mode.tm-book-mobile .tm-tf-book-mobile-hide-composer, body.tm-book-read-mode.tm-book-mobile .tm-tf-book-mobile-hide-header, body.tm-book-read-mode.tm-book-mobile [data-element-id="chat-space-beginning-part"], body.tm-book-read-mode.tm-book-mobile #tm-core-hub-dock, body.tm-book-read-mode.tm-book-mobile #tm-sl-patch-queue-tray { display: none !important; }',
       'body.tm-book-read-mode.tm-book-mobile [data-element-id="chat-space-middle-part"] { padding-bottom: 58px !important; }',
       '#' + MOBILE_FAB_ID + ' { position: fixed; right: 14px; bottom: max(14px, env(safe-area-inset-bottom, 14px)); z-index: 9520; display: none; align-items: center; gap: 6px; padding: 4px; border-radius: 999px; background: rgba(20, 22, 28, 0.84); border: 1px solid rgba(52, 211, 153, 0.45); backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55); }',
-      'body.tm-book-read-mode.tm-book-mobile:not(.tm-split-host-active) #' + MOBILE_FAB_ID + '.tm-book-fab-visible { display: inline-flex; }',
-      '#' + MOBILE_FAB_EXIT_ID + ', #' + MOBILE_FAB_SPLIT_ID + ' { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: 999px; cursor: pointer; font-size: 15px; line-height: 1; transition: background-color 0.14s, border-color 0.14s, transform 0.14s; }',
+      '#' + MOBILE_CH_FAB_ID + ' { position: fixed; left: 14px; bottom: max(14px, env(safe-area-inset-bottom, 14px)); z-index: 9520; display: none; align-items: center; padding: 4px; border-radius: 999px; background: rgba(20, 22, 28, 0.84); border: 1px solid rgba(56, 189, 248, 0.45); backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55); }',
+      'body.tm-book-read-mode.tm-book-mobile:not(.tm-split-host-active) #' + MOBILE_FAB_ID + '.tm-book-fab-visible, body.tm-book-read-mode.tm-book-mobile:not(.tm-split-host-active) #' + MOBILE_CH_FAB_ID + '.tm-book-fab-visible { display: inline-flex; }',
+      '#' + MOBILE_FAB_EXIT_ID + ', #' + MOBILE_FAB_SPLIT_ID + ', #' + MOBILE_CH_BTN_ID + ' { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: 999px; cursor: pointer; font-size: 15px; line-height: 1; transition: background-color 0.14s, border-color 0.14s, transform 0.14s; }',
       '#' + MOBILE_FAB_EXIT_ID + ' { border: 1px solid rgba(52, 211, 153, 0.72); background: rgba(16, 185, 129, 0.24); color: #a7f3d0; }',
       '#' + MOBILE_FAB_EXIT_ID + ':active { transform: scale(0.94); }',
       '#' + MOBILE_FAB_SPLIT_ID + ' { border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(39, 39, 46, 0.85); color: #e4e4e7; }',
-      '#' + MOBILE_FAB_SPLIT_ID + ':active { transform: scale(0.94); }'
+      '#' + MOBILE_FAB_SPLIT_ID + ':active { transform: scale(0.94); }',
+      '#' + MOBILE_CH_BTN_ID + ' { border: 1px solid rgba(56, 189, 248, 0.55); background: rgba(14, 165, 233, 0.18); color: #bae6fd; }',
+      '#' + MOBILE_CH_BTN_ID + ':active { transform: scale(0.94); }'
     ].join('\n');
 
     function ensureStyle() {
@@ -948,10 +1042,48 @@
       return true;
     }
 
+    function isSafeHeaderNode(el) {
+      if (!el || el === document.body || el === document.documentElement || el.tagName === 'MAIN') return false;
+      if (el.getAttribute && (el.getAttribute('data-element-id') === 'chat-space-middle-part' || el.getAttribute('data-element-id') === 'chat-space-background' || el.getAttribute('data-element-id') === 'chat-space-end-part')) return false;
+      if (el.querySelector && el.querySelector('[data-element-id="chat-space-middle-part"], [data-element-id="chat-space-background"], [data-element-id="chat-space-wrapper"], [data-element-id="chat-space-end-part"], [data-element-id="nav-container"], [data-element-id="workspace-bar"], [data-element-id="ai-response"], [data-element-id="user-message"]')) {
+        return false;
+      }
+      return true;
+    }
+
     function clearMobileComposerHide() {
-      document.querySelectorAll('.tm-tf-book-mobile-hide-composer').forEach(function (n) {
-        n.classList.remove('tm-tf-book-mobile-hide-composer');
+      document.querySelectorAll('.tm-tf-book-mobile-hide-composer, .tm-tf-book-mobile-hide-header').forEach(function (n) {
+        n.classList.remove('tm-tf-book-mobile-hide-composer', 'tm-tf-book-mobile-hide-header');
       });
+    }
+
+    function ensureMobileChaptersFab() {
+      if (!document.body || (Core && Core.isSplitChild)) return null;
+      var chFab = document.getElementById(MOBILE_CH_FAB_ID);
+      if (!chFab) {
+        chFab = document.createElement('div');
+        chFab.id = MOBILE_CH_FAB_ID;
+        markUI(chFab);
+
+        var chBtn = document.createElement('button');
+        chBtn.type = 'button';
+        chBtn.id = MOBILE_CH_BTN_ID;
+        chBtn.title = 'Story Chapters';
+        chBtn.setAttribute('aria-label', 'Story Chapters');
+        if (Chapters && typeof Chapters.makeListIcon === 'function') {
+          chBtn.appendChild(Chapters.makeListIcon());
+        } else {
+          chBtn.textContent = '☰';
+        }
+        chBtn.onclick = function (e) {
+          if (Chapters && typeof Chapters.togglePanel === 'function') {
+            Chapters.togglePanel(e);
+          }
+        };
+        chFab.appendChild(chBtn);
+        document.body.appendChild(chFab);
+      }
+      return chFab;
     }
 
     function ensureMobileBookFab() {
@@ -1006,7 +1138,21 @@
         clearMobileComposerHide();
         var oldFab = document.getElementById(MOBILE_FAB_ID);
         if (oldFab) oldFab.classList.remove('tm-book-fab-visible');
+        var oldChFab = document.getElementById(MOBILE_CH_FAB_ID);
+        if (oldChFab) oldChFab.classList.remove('tm-book-fab-visible');
         return;
+      }
+
+      /* Hide the top chat header bar cleanly so prose starts right at the top of the screen */
+      var begPart = document.querySelector('[data-element-id="chat-space-beginning-part"]');
+      if (begPart && isSafeHeaderNode(begPart)) {
+        var topBeg = begPart;
+        var hSteps = 0;
+        while (topBeg.parentElement && hSteps < 3 && isSafeHeaderNode(topBeg.parentElement)) {
+          topBeg = topBeg.parentElement;
+          hSteps++;
+        }
+        topBeg.classList.add('tm-tf-book-mobile-hide-header');
       }
 
       /* Hide the bottom prompt box + entire toolbar row above it (model toggle, plugins, Not This, View Offences, Tags, Linter, Side Dock, New chat, Regenerate) */
@@ -1047,6 +1193,13 @@
             splitBtn.title = 'Live Split Columns (Turn #1 • ' + turn1Pager.totalPages + ' pages)';
           }
         }
+      }
+
+      /* Show compact floating bottom-left Story Chapters pill */
+      var chFab = ensureMobileChaptersFab();
+      if (chFab) {
+        var chOn = !!(Chapters && typeof Chapters.isActive === 'function' ? Chapters.isActive() : true);
+        chFab.classList.toggle('tm-book-fab-visible', !!(onChat && !spendingOpen && chOn));
       }
     }
 
@@ -1385,6 +1538,9 @@
             m.outerRow.classList.toggle('tm-tf-superseded-turn', !!(isTagsMode && m.supersededBy));
             if (m.role === 'ai') syncBookThoughtVisibility(m.outerRow, !!(isBookReadMode && !m.bookHideRow));
           }
+          if (m.role === 'ai' && m.el && m.el.dataset) {
+            m.el.dataset.tmTfNature = (m.natureTag && m.natureTag.cls) ? m.natureTag.cls : '';
+          }
 
           /* Book Read Mode collapsible 1-line summary divider for Story Continuation & Alternate Plot prompts (Prompt #2+) */
           var existingSummary = m.el.querySelector(':scope > .tm-tf-book-summary-row');
@@ -1607,6 +1763,8 @@
       clearMobileComposerHide();
       var mobFab = document.getElementById(MOBILE_FAB_ID);
       if (mobFab) mobFab.remove();
+      var mobChFab = document.getElementById(MOBILE_CH_FAB_ID);
+      if (mobChFab) mobChFab.remove();
       if (Core && typeof Core.removeComposerButton === 'function') {
         Core.removeComposerButton(BOOK_BTN_ID);
         Core.removeComposerButton(TAGS_BTN_ID);
@@ -1867,7 +2025,9 @@
       var cx = Math.round(rect.left + rect.width / 2);
       var isMob = window.innerWidth <= 768;
       var isMobBook = !!(document.body && document.body.classList.contains('tm-book-read-mode') && document.body.classList.contains('tm-book-mobile'));
-      var topY = Math.max(54, Math.round(rect.top + 14));
+      var topY = isMobBook
+        ? Math.max(14, Math.round(rect.top + 14))
+        : Math.max(54, Math.round(rect.top + 14));
       var botY = isMobBook
         ? Math.min(window.innerHeight - 54, Math.round(rect.bottom - 52))
         : Math.min(window.innerHeight - (isMob ? 98 : 86), Math.round(rect.bottom - (isMob ? 56 : 44)));
