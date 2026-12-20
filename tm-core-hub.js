@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.6.9';
+  var VERSION = '2.6.10';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';

@@ -1096,33 +1096,12 @@
     }
 
     function openNativeSidebarFromReadMode() {
-      var btn = null;
-      /* Check the chat top header FIRST — on folded & unfolded mobile, its first non-TM button is TypingMind's native ⇒ open-sidebar button */
-      var hdr = document.querySelector('[data-element-id="chat-space-beginning-part"]');
-      if (hdr) {
-        btn =
-          hdr.querySelector('button[data-element-id*="sidebar"]') ||
-          hdr.querySelector('button[aria-label*="sidebar" i]') ||
-          hdr.querySelector('button[aria-label*="menu" i]');
-        if (!btn) {
-          var hdrBtns = hdr.querySelectorAll('button');
-          for (var i = 0; i < hdrBtns.length; i++) {
-            if (!hdrBtns[i].closest('[data-tm-ui="1"]')) {
-              btn = hdrBtns[i];
-              break;
-            }
-          }
-        }
-      }
-      if (!btn) {
-        btn =
-          document.querySelector('button[data-element-id="open-sidebar-button"]') ||
-          document.querySelector('button[data-element-id="sidebar-open-button"]');
-      }
-      if (!btn) {
-        var railBtn = document.querySelector('button[data-element-id="workspace-logo-button-compact"]');
-        if (railBtn && railBtn.offsetParent !== null) btn = railBtn;
-      }
+      var btn =
+        document.querySelector('button[data-element-id="show-open-sidebar-button"]') ||
+        document.querySelector('button[aria-label="Open sidebar" i]') ||
+        document.querySelector('button[data-element-id="open-sidebar-button"]') ||
+        document.querySelector('button[data-element-id="sidebar-open-button"]') ||
+        document.querySelector('button[data-element-id="workspace-logo-button-compact"]');
       if (btn && typeof btn.click === 'function') {
         btn.click();
         setTimeout(syncMobileBookChrome, 180);

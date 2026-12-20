@@ -1654,7 +1654,8 @@
     'sidebar-close-button': 1,
     'workspace-logo-button-compact': 1,
     'workspace-logo-button': 1,
-    'open-sidebar-button': 1
+    'open-sidebar-button': 1,
+    'show-open-sidebar-button': 1
   };
 
   document.addEventListener('click', function (e) {
