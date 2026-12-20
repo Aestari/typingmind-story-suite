@@ -644,6 +644,9 @@
     var BOOK_BTN_ID = 'tm-book-readmode-btn';
     var TAGS_BTN_ID = 'tm-turn-tags-btn';
     var TAG_PICKER_ID = 'tm-tf-tag-picker-menu';
+    var MOBILE_FAB_ID = 'tm-book-mobile-fab';
+    var MOBILE_FAB_EXIT_ID = 'tm-book-mobile-exit-btn';
+    var MOBILE_FAB_SPLIT_ID = 'tm-book-mobile-split-btn';
 
     function loadJSON(key, fallback) {
       try {
@@ -870,7 +873,17 @@
       'body.tm-book-read-mode .tm-tf-book-prompt-collapsed > :not(.tm-tf-book-summary-row) { display: none !important; }',
       /* Hide all editing chrome & reasoning "Thought for Xs" blocks while Book Read Mode is active so prose reads like a clean book */
       'body.tm-book-read-mode .tm-pml-v7-row, body.tm-book-read-mode .tm-bp-patched-pill, body.tm-book-read-mode .tm-bp-original-text, body.tm-book-read-mode .tm-bp-turn-bar, body.tm-book-read-mode .tm-tf-header-strip, body.tm-book-read-mode .tm-tf-book-thought-hidden { display: none !important; }',
-      'body.tm-book-read-mode .tm-bp-patched-block { border-left: none !important; background: transparent !important; padding-left: 0 !important; }'
+      'body.tm-book-read-mode .tm-bp-patched-block { border-left: none !important; background: transparent !important; padding-left: 0 !important; }',
+      /* Full-screen Mobile Book Read Mode (folded & unfolded phones): hide bottom composer + toolbar so text stretches to the bottom edge */
+      'body.tm-book-read-mode.tm-book-mobile .tm-tf-book-mobile-hide-composer, body.tm-book-read-mode.tm-book-mobile #tm-sl-patch-queue-tray { display: none !important; }',
+      'body.tm-book-read-mode.tm-book-mobile [data-element-id="chat-space-middle-part"] { padding-bottom: 58px !important; }',
+      '#' + MOBILE_FAB_ID + ' { position: fixed; right: 14px; bottom: max(14px, env(safe-area-inset-bottom, 14px)); z-index: 9520; display: none; align-items: center; gap: 6px; padding: 4px; border-radius: 999px; background: rgba(20, 22, 28, 0.84); border: 1px solid rgba(52, 211, 153, 0.45); backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55); }',
+      'body.tm-book-read-mode.tm-book-mobile:not(.tm-split-host-active) #' + MOBILE_FAB_ID + '.tm-book-fab-visible { display: inline-flex; }',
+      '#' + MOBILE_FAB_EXIT_ID + ', #' + MOBILE_FAB_SPLIT_ID + ' { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: 999px; cursor: pointer; font-size: 15px; line-height: 1; transition: background-color 0.14s, border-color 0.14s, transform 0.14s; }',
+      '#' + MOBILE_FAB_EXIT_ID + ' { border: 1px solid rgba(52, 211, 153, 0.72); background: rgba(16, 185, 129, 0.24); color: #a7f3d0; }',
+      '#' + MOBILE_FAB_EXIT_ID + ':active { transform: scale(0.94); }',
+      '#' + MOBILE_FAB_SPLIT_ID + ' { border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(39, 39, 46, 0.85); color: #e4e4e7; }',
+      '#' + MOBILE_FAB_SPLIT_ID + ':active { transform: scale(0.94); }'
     ].join('\n');
 
     function ensureStyle() {
@@ -915,6 +928,125 @@
         tagsBtn.classList.toggle('active', isTagsMode);
         var tLbl = tagsBtn.querySelector('.tm-tf-book-lbl');
         if (tLbl) tLbl.textContent = isTagsMode ? 'Tagged' : 'Tags';
+      }
+    }
+
+    function isMobileBookViewport() {
+      var isTouchUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+      var isCoarse = false;
+      try { isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); } catch (e) {}
+      return isTouchUA || isCoarse || window.innerWidth <= 960;
+    }
+
+    function isSafeComposerNode(el) {
+      if (!el || el === document.body || el === document.documentElement || el.tagName === 'MAIN') return false;
+      if (el.getAttribute && el.getAttribute('data-element-id') === 'chat-space-middle-part') return false;
+      if (el.getAttribute && el.getAttribute('data-element-id') === 'chat-space-background') return false;
+      if (el.querySelector && el.querySelector('[data-element-id="chat-space-middle-part"], [data-element-id="chat-space-background"], [data-element-id="chat-space-wrapper"], [data-element-id="chat-header"], [data-element-id="nav-container"], [data-element-id="workspace-bar"], [data-element-id="ai-response"], [data-element-id="user-message"]')) {
+        return false;
+      }
+      return true;
+    }
+
+    function clearMobileComposerHide() {
+      document.querySelectorAll('.tm-tf-book-mobile-hide-composer').forEach(function (n) {
+        n.classList.remove('tm-tf-book-mobile-hide-composer');
+      });
+    }
+
+    function ensureMobileBookFab() {
+      if (!document.body || (Core && Core.isSplitChild)) return null;
+      var fab = document.getElementById(MOBILE_FAB_ID);
+      if (!fab) {
+        fab = document.createElement('div');
+        fab.id = MOBILE_FAB_ID;
+        markUI(fab);
+
+        var exitBtn = document.createElement('button');
+        exitBtn.type = 'button';
+        exitBtn.id = MOBILE_FAB_EXIT_ID;
+        exitBtn.title = 'Exit Book Read Mode (restore prompt & toolbar)';
+        exitBtn.setAttribute('aria-label', 'Exit Book Read Mode');
+        exitBtn.textContent = '📖';
+        exitBtn.onclick = function (e) {
+          e.stopPropagation();
+          setBookReadMode(false);
+        };
+        fab.appendChild(exitBtn);
+
+        var splitBtn = document.createElement('button');
+        splitBtn.type = 'button';
+        splitBtn.id = MOBILE_FAB_SPLIT_ID;
+        splitBtn.title = 'Open Live Split Columns';
+        splitBtn.setAttribute('aria-label', 'Open Live Split Columns');
+        splitBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>';
+        splitBtn.onclick = function (e) {
+          e.stopPropagation();
+          if (Core && typeof Core.openPageCompare === 'function') {
+            Core.openPageCompare(1);
+          }
+        };
+        fab.appendChild(splitBtn);
+        document.body.appendChild(fab);
+      }
+      return fab;
+    }
+
+    function syncMobileBookChrome() {
+      var isMob = isMobileBookViewport();
+      var onChat = !Core || typeof Core.isChatPageVisible !== 'function' || Core.isChatPageVisible();
+      var spendingOpen = !!document.getElementById('tm-usage-spending-page');
+      var mobileReadActive = !!(active && isBookReadMode && isMob && (!Core || !Core.isSplitChild));
+
+      if (document.body) {
+        document.body.classList.toggle('tm-book-mobile', mobileReadActive);
+      }
+
+      if (!mobileReadActive) {
+        clearMobileComposerHide();
+        var oldFab = document.getElementById(MOBILE_FAB_ID);
+        if (oldFab) oldFab.classList.remove('tm-book-fab-visible');
+        return;
+      }
+
+      /* Hide the bottom prompt box + entire toolbar row above it (model toggle, plugins, Not This, View Offences, Tags, Linter, Side Dock, New chat, Regenerate) */
+      var endPart = document.querySelector('[data-element-id="chat-space-end-part"]');
+      if (endPart && isSafeComposerNode(endPart)) {
+        var topEnd = endPart;
+        var steps = 0;
+        while (topEnd.parentElement && steps < 4 && isSafeComposerNode(topEnd.parentElement)) {
+          topEnd = topEnd.parentElement;
+          steps++;
+        }
+        topEnd.classList.add('tm-tf-book-mobile-hide-composer');
+      }
+
+      var actionBtns = document.getElementById('elements-in-action-buttons');
+      if (actionBtns && isSafeComposerNode(actionBtns)) {
+        var topAct = actionBtns;
+        var aSteps = 0;
+        while (topAct.parentElement && aSteps < 5 && isSafeComposerNode(topAct.parentElement)) {
+          topAct = topAct.parentElement;
+          aSteps++;
+        }
+        topAct.classList.add('tm-tf-book-mobile-hide-composer');
+      }
+
+      /* Show compact floating bottom-right pill with 📖 Exit (+ ⊞ Split Columns when unfolded on multi-page threads) */
+      var fab = ensureMobileBookFab();
+      if (fab) {
+        fab.classList.toggle('tm-book-fab-visible', !!(onChat && !spendingOpen));
+        var splitBtn = document.getElementById(MOBILE_FAB_SPLIT_ID);
+        if (splitBtn) {
+          var turn1Pager = (Core && Core.isEnabled && Core.isEnabled('pageCompare') && window.innerWidth >= 640 && typeof Core.findNativePagerForTurn === 'function')
+            ? Core.findNativePagerForTurn(1)
+            : null;
+          var showSplit = !!(turn1Pager && turn1Pager.totalPages > 1);
+          splitBtn.style.display = showSplit ? 'inline-flex' : 'none';
+          if (showSplit) {
+            splitBtn.title = 'Live Split Columns (Turn #1 • ' + turn1Pager.totalPages + ' pages)';
+          }
+        }
       }
     }
 
@@ -1053,6 +1185,7 @@
           document.body.classList.toggle('tm-book-read-mode', isBookReadMode);
           document.body.classList.toggle('tm-turn-tags-mode', isTagsMode);
         }
+        syncMobileBookChrome();
 
         var aiBlocks = Core ? Core.getAssistantBlocks() : [];
         var userBlocks = Core ? Core.getUserBlocks() : [];
@@ -1469,8 +1602,11 @@
 
     function teardownFolders() {
       if (document.body) {
-        document.body.classList.remove('tm-book-read-mode', 'tm-turn-tags-mode');
+        document.body.classList.remove('tm-book-read-mode', 'tm-turn-tags-mode', 'tm-book-mobile');
       }
+      clearMobileComposerHide();
+      var mobFab = document.getElementById(MOBILE_FAB_ID);
+      if (mobFab) mobFab.remove();
       if (Core && typeof Core.removeComposerButton === 'function') {
         Core.removeComposerButton(BOOK_BTN_ID);
         Core.removeComposerButton(TAGS_BTN_ID);
@@ -1518,12 +1654,17 @@
       if (isBookReadMode) isTagsMode = false;
       bookExpandedPrompts = {};
       renderTurnFolders(true);
+      if (ScrollJumpNav && typeof ScrollJumpNav.refresh === 'function') {
+        setTimeout(function () { ScrollJumpNav.refresh(); }, 60);
+      }
       if (Core) {
         Core.showToast(
           isBookReadMode
-            ? '📖 Book Read Mode ON — hiding pills, patches, tone & self-audit retries'
+            ? (isMobileBookViewport()
+              ? '📖 Full-Screen Read Mode ON — tap bottom-right 📖 anytime to exit'
+              : '📖 Book Read Mode ON — hiding pills, patches, tone & self-audit retries')
             : '📖 Book Read Mode OFF — editing controls restored',
-          2200
+          2400
         );
       }
     }
@@ -1556,9 +1697,16 @@
       setTurnFolded: setTurnFoldedByEl
     };
 
+    var resizeBound = false;
     function setEnabled(on) {
       active = !!on;
       if (active) {
+        if (!resizeBound) {
+          resizeBound = true;
+          window.addEventListener('resize', function () {
+            if (active && isBookReadMode) syncMobileBookChrome();
+          });
+        }
         renderTurnFolders(true);
         if (Core) {
           Core.onDomChange('tm-turn-folder', renderTurnFolders, { debounce: 300, pauseDuringStream: true });
@@ -1718,8 +1866,11 @@
       if (!rect.width || rect.width < 120) return false;
       var cx = Math.round(rect.left + rect.width / 2);
       var isMob = window.innerWidth <= 768;
+      var isMobBook = !!(document.body && document.body.classList.contains('tm-book-read-mode') && document.body.classList.contains('tm-book-mobile'));
       var topY = Math.max(54, Math.round(rect.top + 14));
-      var botY = Math.min(window.innerHeight - (isMob ? 98 : 86), Math.round(rect.bottom - (isMob ? 56 : 44)));
+      var botY = isMobBook
+        ? Math.min(window.innerHeight - 54, Math.round(rect.bottom - 52))
+        : Math.min(window.innerHeight - (isMob ? 98 : 86), Math.round(rect.bottom - (isMob ? 56 : 44)));
       topBtn.style.left = cx + 'px';
       topBtn.style.top = topY + 'px';
       botBtn.style.left = cx + 'px';
@@ -1822,7 +1973,7 @@
       window.addEventListener('resize', function () { updateJumpState(false); });
     }
 
-    return { init: init };
+    return { init: init, refresh: function () { updateJumpState(false); } };
   })();
 
   /* Wire all sub-modules into TMCore live toggles */
