@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.6.7';
+  var VERSION = '2.6.8';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -27,6 +27,8 @@
     } catch (e) { return 0; }
   })();
   var IS_SPLIT_CHILD = SPLIT_PANE_NUM > 0;
+  var IS_SPLIT_BOOK_MODE = IS_SPLIT_CHILD && /[?&]tm_split_book=1(?:&|$)/.test(window.location.search || '');
+  var IS_SPLIT_MOBILE_BOOK = IS_SPLIT_CHILD && /[?&]tm_split_mbook=1(?:&|$)/.test(window.location.search || '');
   var STYLE_ID = 'tm-core-hub-style';
   var DOCK_ID = 'tm-core-hub-dock';
   var COMPOSER_DOCK_ID = 'tm-core-composer-dock';
@@ -1028,14 +1030,14 @@
     '#' + TOAST_ID + ' { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 10030; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; background: #18181b; border: 1px solid rgba(56,189,248,0.55); color: #e0f2fe; font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.72); pointer-events: none; }',
     /* Pure-CSS instant zero-CPU suppression for TypingMind's random "List more" quick button */
     'button[data-element-id="list-more-button"], button[data-element-key="list-more"] { display: none !important; }',
-    /* Balanced centered reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric skew WITHOUT clipping < 2 / 2 > page turn arrows) */
+    /* Balanced narrow reading margins on mobile (fixes TypingMind ps-12 / pe-2 asymmetric skew WITHOUT clipping < 2 / 2 > page turn arrows) */
     '@media (max-width: 768px) {',
-    '  .dynamic-chat-content-container { padding-left: 10px !important; padding-right: 10px !important; }',
+    '  .dynamic-chat-content-container { padding-left: 4px !important; padding-right: 4px !important; }',
     '  .dynamic-chat-content-container > div[class*="-mx-"] { margin-left: 0 !important; margin-right: 0 !important; }',
-    '  [data-element-id="response-block"] { padding-left: 12px !important; padding-right: 12px !important; margin-left: auto !important; margin-right: auto !important; max-width: 100% !important; box-sizing: border-box !important; }',
+    '  [data-element-id="response-block"] { padding-left: 6px !important; padding-right: 6px !important; margin-left: auto !important; margin-right: auto !important; max-width: 100% !important; box-sizing: border-box !important; }',
     '  [data-element-id="response-block"] [class*="-ml-"], [data-element-id="response-block"] [class*="-ms-"], [data-element-id="response-block"] [class*="-left-"] { margin-left: 0 !important; margin-inline-start: 0 !important; left: 0 !important; }',
-    '  [data-element-id="response-block"]:has(> div.absolute) { padding-top: 38px !important; }',
-    '  [data-element-id="response-block"] > div.absolute { left: 12px !important; top: 6px !important; transform: scale(0.84); transform-origin: top left; }',
+    '  [data-element-id="response-block"]:has(> div.absolute) { padding-top: 36px !important; }',
+    '  [data-element-id="response-block"] > div.absolute { left: 6px !important; top: 5px !important; transform: scale(0.82); transform-origin: top left; }',
     '}'
   ].join('\n');
 
@@ -2073,7 +2075,17 @@
         '  margin-left: auto !important;',
         '  margin-right: auto !important;',
         '  box-sizing: border-box !important;',
-        '}'
+        '}',
+        '@media (max-width: 600px) {',
+        '  html body.tm-split-child-pane .dynamic-chat-content-container { padding-left: 4px !important; padding-right: 4px !important; }',
+        '  html body.tm-split-child-pane [data-element-id="chat-messages-container"] { padding-left: 4px !important; padding-right: 4px !important; }',
+        '  html body.tm-split-child-pane [data-element-id="response-block"] { padding-left: 10px !important; padding-right: 10px !important; }',
+        '  html body.tm-split-child-pane [data-element-id="response-block"]:has(> div.absolute) { padding-top: 36px !important; }',
+        '  html body.tm-split-child-pane [data-element-id="response-block"] > div.absolute { left: 10px !important; top: 5px !important; transform: scale(0.82); transform-origin: top left; }',
+        '}',
+        IS_SPLIT_MOBILE_BOOK
+          ? 'html body.tm-split-child-pane [data-element-id="chat-space-beginning-part"], html body.tm-split-child-pane [data-element-id="chat-space-end-part"], html body.tm-split-child-pane #tm-core-hub-dock { display: none !important; }'
+          : ''
       ].join('\n');
       markUI(cs);
       document.head.appendChild(cs);
@@ -2177,6 +2189,8 @@
   window.TMCore = {
     _version: VERSION,
     isSplitChild: IS_SPLIT_CHILD,
+    isSplitBookMode: IS_SPLIT_BOOK_MODE,
+    isSplitMobileBook: IS_SPLIT_MOBILE_BOOK,
     splitPaneNum: SPLIT_PANE_NUM,
     ownMessageScope: ownMessageScope,
     getPairedUserBlockForAi: getPairedUserBlockForAi,

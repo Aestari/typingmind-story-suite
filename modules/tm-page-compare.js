@@ -122,6 +122,13 @@
     '  margin-right: auto !important;',
     '  box-sizing: border-box !important;',
     '}',
+    '@media (max-width: 1100px) {',
+    '  html body.' + HOST_CLASS + ' .dynamic-chat-content-container { padding-left: 4px !important; padding-right: 4px !important; }',
+    '  html body.' + HOST_CLASS + ' [data-element-id="chat-messages-container"] { padding-left: 4px !important; padding-right: 4px !important; }',
+    '  html body.' + HOST_CLASS + ' [data-element-id="response-block"] { padding-left: 10px !important; padding-right: 10px !important; }',
+    '  html body.' + HOST_CLASS + ' [data-element-id="response-block"]:has(> div.absolute) { padding-top: 36px !important; }',
+    '  html body.' + HOST_CLASS + ' [data-element-id="response-block"] > div.absolute { left: 10px !important; top: 5px !important; transform: scale(0.82); transform-origin: top left; }',
+    '}',
     '#' + TOPBAR_ID + ' {',
     '  position: fixed;',
     '  top: 0;',
@@ -207,7 +214,7 @@
 
   function buildChildPaneUrl(paneNum, turnIdx, targetPage) {
     var cleanSearch = (window.location.search || '')
-      .replace(/([?&])tm_split_(?:pane|turn|page|linked|path)=[^&]*(&?)/g, function (_m, p1, p2) {
+      .replace(/([?&])tm_split_(?:pane|turn|page|linked|path|book|mbook)=[^&]*(&?)/g, function (_m, p1, p2) {
         return p1 === '?' && p2 ? '?' : (p2 ? p1 : '');
       })
       .replace(/\?$/, '');
@@ -215,6 +222,8 @@
     var fullPath = ancestorPathPrefix
       ? (ancestorPathPrefix + ',' + turnIdx + ':' + targetPage)
       : (turnIdx + ':' + targetPage);
+    var inBook = !!(window.TMTurnFolder && typeof window.TMTurnFolder.isBookReadMode === 'function' && window.TMTurnFolder.isBookReadMode());
+    var inMobBook = !!(inBook && document.body && document.body.classList.contains('tm-book-mobile'));
     return (
       window.location.origin +
       window.location.pathname +
@@ -225,6 +234,8 @@
       '&tm_split_page=' + targetPage +
       '&tm_split_path=' + encodeURIComponent(fullPath) +
       '&tm_split_linked=' + (linkedMode ? '1' : '0') +
+      (inBook ? '&tm_split_book=1' : '') +
+      (inMobBook ? '&tm_split_mbook=1' : '') +
       (window.location.hash || '')
     );
   }
