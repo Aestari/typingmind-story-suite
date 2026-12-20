@@ -1096,13 +1096,15 @@
     }
 
     function openNativeSidebarFromReadMode() {
-      var btn =
-        document.querySelector('button[data-element-id="open-sidebar-button"]') ||
-        document.querySelector('button[data-element-id="sidebar-open-button"]') ||
-        document.querySelector('button[data-element-id="workspace-logo-button-compact"]');
-      if (!btn) {
-        var hdr = document.querySelector('[data-element-id="chat-space-beginning-part"]');
-        if (hdr) {
+      var btn = null;
+      /* Check the chat top header FIRST — on folded & unfolded mobile, its first non-TM button is TypingMind's native ⇒ open-sidebar button */
+      var hdr = document.querySelector('[data-element-id="chat-space-beginning-part"]');
+      if (hdr) {
+        btn =
+          hdr.querySelector('button[data-element-id*="sidebar"]') ||
+          hdr.querySelector('button[aria-label*="sidebar" i]') ||
+          hdr.querySelector('button[aria-label*="menu" i]');
+        if (!btn) {
           var hdrBtns = hdr.querySelectorAll('button');
           for (var i = 0; i < hdrBtns.length; i++) {
             if (!hdrBtns[i].closest('[data-tm-ui="1"]')) {
@@ -1112,8 +1114,18 @@
           }
         }
       }
+      if (!btn) {
+        btn =
+          document.querySelector('button[data-element-id="open-sidebar-button"]') ||
+          document.querySelector('button[data-element-id="sidebar-open-button"]');
+      }
+      if (!btn) {
+        var railBtn = document.querySelector('button[data-element-id="workspace-logo-button-compact"]');
+        if (railBtn && railBtn.offsetParent !== null) btn = railBtn;
+      }
       if (btn && typeof btn.click === 'function') {
         btn.click();
+        setTimeout(syncMobileBookChrome, 180);
       }
     }
 
@@ -1318,26 +1330,58 @@
       }
     }
 
-    function syncBookThoughtVisibility(outerRow, hideThoughts) {
-      if (!outerRow || !outerRow.querySelectorAll) return;
+    function syncAllBookThoughts(hideThoughts) {
       if (!hideThoughts) {
-        outerRow.querySelectorAll('.tm-tf-book-thought-hidden').forEach(function (n) {
+        document.querySelectorAll('.tm-tf-book-thought-hidden').forEach(function (n) {
           n.classList.remove('tm-tf-book-thought-hidden');
         });
         return;
       }
-      var btns = outerRow.querySelectorAll('button, [role="button"], [data-element-id*="think"], [data-element-id*="reasoning"]');
-      for (var i = 0; i < btns.length; i++) {
-        var b = btns[i];
-        if (b.closest('[data-tm-ui="1"]')) continue;
-        var txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
-        if (/^(?:Thought\s+for\s+[\d.]+\s*(?:s|sec|seconds|m|min)|Thinking\b)/i.test(txt)) {
-          /* Hide the compact container row that wraps the "Thought for Xs >" toggle button */
-          var wrap = (b.parentElement && b.parentElement.children.length <= 2 && !b.parentElement.querySelector('[data-element-id="ai-response"], .prose, .markdown-body'))
-            ? b.parentElement
-            : b;
-          wrap.classList.add('tm-tf-book-thought-hidden');
+      var root =
+        document.querySelector('.dynamic-chat-content-container') ||
+        document.querySelector('[data-element-id="chat-space-middle-part"]') ||
+        document.querySelector('main');
+      if (!root) return;
+
+      var nodes = root.querySelectorAll('button, summary, details, div, span');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.closest('[data-tm-ui="1"], .tm-tf-book-thought-hidden, .tm-tf-book-hidden, [data-element-id="user-message"], [data-message-role="user"]')) continue;
+        if (el.closest('.prose p, .markdown-body p')) continue;
+        if (el.children.length > 4) continue;
+        if (el.querySelector('[data-element-id="ai-response"], [data-element-id="user-message"], .prose, .markdown-body, h1, h2, h3, h4')) continue;
+
+        var txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length < 6 || txt.length > 64) continue;
+        if (!/^(?:Thought\s+for\b|Thinking(?:\.\.\.|…|\s+process|\s+for\b)?$)/i.test(txt)) continue;
+
+        /* Prefer hiding the full <details> or compact thought container around the label */
+        var target = el;
+        var det = el.closest('details');
+        if (det && !det.querySelector('[data-element-id="ai-response"], .prose, .markdown-body')) {
+          target = det;
+        } else {
+          var steps = 0;
+          while (target.parentElement && steps < 4) {
+            var p = target.parentElement;
+            if (p === root || p.getAttribute('data-element-id') === 'response-block' || (p.className && String(p.className).indexOf('message-index-') !== -1)) break;
+            if (p.children.length > 3 || p.querySelector('[data-element-id="ai-response"], [data-element-id="user-message"], .prose, .markdown-body, h1, h2, h3, h4')) break;
+            target = p;
+            steps++;
+          }
         }
+
+        /* If this thought block sits in its own standalone message row (with its own avatar and no story prose), hide the whole row! */
+        var row = target.closest('[class*="message-index-"]') || target.closest('[data-element-id="response-block"]');
+        if (row && !row.querySelector('[data-element-id="ai-response"], [data-element-id="user-message"]')) {
+          var rowTxtLen = (row.textContent || '').replace(/\s+/g, ' ').trim().length;
+          var tgtTxtLen = (target.textContent || '').replace(/\s+/g, ' ').trim().length;
+          if (rowTxtLen - tgtTxtLen <= 40) {
+            row.classList.add('tm-tf-book-thought-hidden');
+            continue;
+          }
+        }
+        target.classList.add('tm-tf-book-thought-hidden');
       }
     }
 
@@ -1457,6 +1501,7 @@
           }
           if (!needsWork) {
             if (isBookReadMode) {
+              syncAllBookThoughts(true);
               userBlocks.forEach(function (ub) { syncBookMessageActionBars(getOuterTurnRow(ub), true); });
               aiBlocks.forEach(function (ab) { syncBookMessageActionBars(getOuterTurnRow(ab), true); });
             }
@@ -1639,7 +1684,6 @@
             m.outerRow.classList.remove('tm-tf-paired-child-hidden');
             m.outerRow.classList.toggle('tm-tf-book-hidden', !!(isBookReadMode && m.bookHideRow));
             m.outerRow.classList.toggle('tm-tf-superseded-turn', !!(isTagsMode && m.supersededBy));
-            if (m.role === 'ai') syncBookThoughtVisibility(m.outerRow, !!(isBookReadMode && !m.bookHideRow));
             syncBookMessageActionBars(m.outerRow, !!(isBookReadMode && !m.bookHideRow));
           }
           if (m.role === 'ai' && m.el && m.el.dataset) {
@@ -1855,6 +1899,7 @@
           var folded = isTurnFolded(m.turnKey, m.isPatch, overrides, keepOpenForReview, hasNewerTurnBelow);
           setTurnFoldVisualState(m.el, m.existingStrip, folded);
         });
+        syncAllBookThoughts(isBookReadMode);
       } finally {
         isRendering = false;
       }
