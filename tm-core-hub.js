@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.5.6';
+  var VERSION = '2.6.0';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -192,6 +192,17 @@
       lazy: false,
       desktopDefault: true,
       mobileDefault: true
+    },
+    {
+      id: 'agentAuditor',
+      file: 'modules/tm-agent-auditor.js',
+      bundle: 'agentAuditor',
+      label: 'Agent Auditor & 1-Click Backup',
+      desc: 'Check agent folder/chat usage, last-used dates & export backups (loads on demand)',
+      instant: true,
+      lazy: true,
+      desktopDefault: true,
+      mobileDefault: false
     }
   ];
 
@@ -210,7 +221,8 @@
         branchPatcher: false,
         docxExporter: true,
         pageCompare: true,
-        usageMonitor: true
+        usageMonitor: true,
+        agentAuditor: true
       }
     },
     polishing: {
@@ -227,7 +239,8 @@
         branchPatcher: true,
         docxExporter: true,
         pageCompare: true,
-        usageMonitor: true
+        usageMonitor: true,
+        agentAuditor: true
       }
     },
     reading: {
@@ -245,7 +258,8 @@
         branchPatcher: false,
         docxExporter: true,
         pageCompare: false,
-        usageMonitor: false
+        usageMonitor: false,
+        agentAuditor: false
       }
     },
     safe: {
@@ -262,7 +276,8 @@
         branchPatcher: false,
         docxExporter: false,
         pageCompare: false,
-        usageMonitor: false
+        usageMonitor: false,
+        agentAuditor: false
       }
     },
     all: {
@@ -279,7 +294,8 @@
         branchPatcher: true,
         docxExporter: true,
         pageCompare: true,
-        usageMonitor: true
+        usageMonitor: true,
+        agentAuditor: true
       }
     }
   };
@@ -835,7 +851,7 @@
               return window.caches.open(k).then(function (cache) {
                 return cache.keys().then(function (reqs) {
                   return Promise.all(reqs.map(function (req) {
-                    if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter|tm-page-compare|tm-usage-monitor/i.test(req.url)) {
+                    if (req && req.url && /typingmind-story-suite|tm-core-hub|tm-reading-nav|tm-side-dock|tm-model-ledger|tm-style-linter|tm-style-studio|tm-branch-patcher|tm-docx-exporter|tm-page-compare|tm-usage-monitor|tm-agent-auditor/i.test(req.url)) {
                       return cache.delete(req);
                     }
                     return null;
@@ -1554,6 +1570,33 @@
         }
       };
       body.appendChild(backfillBtn);
+    }
+
+    /* 1-Click Agent Auditor & Auto-Backup (scans folders/chats for agent usage + exports backup to file or Local Lab) */
+    if (isEnabled('agentAuditor')) {
+      var auditBtn = document.createElement('button');
+      auditBtn.type = 'button';
+      auditBtn.className = 'tm-hub-preset-btn';
+      auditBtn.style.cssText = 'width:100%;text-align:center;padding:6px;border-color:rgba(16,185,129,0.45);color:#a7f3d0;';
+      auditBtn.textContent = '🤖 Agent Audit & 1-Click Backup';
+      auditBtn.title = 'Check which agents are assigned to folders/chats, when last used, and back them up in 1 click';
+      auditBtn.onclick = function () {
+        panel.classList.remove('open');
+        var hb = document.getElementById('tm-hub-toggle-btn');
+        if (hb) hb.classList.remove('active');
+        if (window.TMAgentAuditor && typeof window.TMAgentAuditor.open === 'function') {
+          window.TMAgentAuditor.open();
+        } else {
+          loadBundle('agentAuditor').then(function () {
+            if (window.TMAgentAuditor && typeof window.TMAgentAuditor.open === 'function') {
+              window.TMAgentAuditor.open();
+            }
+          }).catch(function (err) {
+            showToast('Could not load Agent Auditor: ' + (err && err.message ? err.message : 'error'), 4000);
+          });
+        }
+      };
+      body.appendChild(auditBtn);
     }
 
     /* Individual Module Switches */
