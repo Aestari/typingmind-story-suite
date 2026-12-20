@@ -11,6 +11,81 @@
   var BTN_ID = 'tm-ext-docx-toolbar-btn';
   var MODAL_ID = 'tm-ext-docx-manager-modal';
   var PATCH_LEDGER_KEY = 'tm_branch_patched_spans_v1';
+  var NATURE_OVERRIDES_KEY = 'tm_turn_nature_overrides_v1';
+
+  function stripLeadingTimestamp(txt) {
+    return String(txt || '')
+      .replace(/^\s*(?:Prompt\s*#\d+\s*[:\-–—]?\s*)?/i, '')
+      .replace(/^\s*(?:\d{1,2}:\d{2}(?:\s*[AP]M)?\s*)+/i, '')
+      .trim();
+  }
+
+  function makePromptFingerprint(txt) {
+    return stripLeadingTimestamp(txt).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 56);
+  }
+
+  function getExportChatKey() {
+    if (window.TMCore && typeof window.TMCore.getChatKey === 'function') return window.TMCore.getChatKey();
+    var h = (window.location.hash || '').replace(/^#/, '');
+    var p = window.location.pathname || '';
+    return (h || p || 'default-chat').slice(0, 120) || 'default-chat';
+  }
+
+  function getManualNatureOverride(promptTxt) {
+    var fp = makePromptFingerprint(promptTxt);
+    if (!fp) return '';
+    try {
+      var all = JSON.parse(localStorage.getItem(NATURE_OVERRIDES_KEY) || '{}');
+      var ck = getExportChatKey();
+      return (all && all[ck] && all[ck][fp]) ? String(all[ck][fp]) : '';
+    } catch (e) { return ''; }
+  }
+
+  function saveManualNatureOverride(promptTxt, kind) {
+    var fp = makePromptFingerprint(promptTxt);
+    if (!fp) return;
+    try {
+      var all = JSON.parse(localStorage.getItem(NATURE_OVERRIDES_KEY) || '{}');
+      var ck = getExportChatKey();
+      if (!all[ck] || typeof all[ck] !== 'object') all[ck] = {};
+      if (!kind) delete all[ck][fp];
+      else all[ck][fp] = kind;
+      localStorage.setItem(NATURE_OVERRIDES_KEY, JSON.stringify(all));
+    } catch (e) {}
+  }
+
+  function mapNatureKindToExportMode(kind) {
+    if (kind === 'retry_fix' || kind === 'self_audit_retry') return 'retry_fix';
+    if (kind === 'back_patch') return 'back_patch';
+    return 'followup';
+  }
+
+  function isSameStoryRewrite(prevAiText, curAiText) {
+    var prevClean = stripLeadingTimestamp(prevAiText || '');
+    var curClean = stripLeadingTimestamp(curAiText || '');
+    if (prevClean.length < 120 || curClean.length < 120) return false;
+    var pFirst = (prevClean.split(/\r?\n+/)[0] || '').replace(/^[#*_>\s]+|[#*_:\s]+$/g, '').trim().toLowerCase();
+    var cFirst = (curClean.split(/\r?\n+/)[0] || '').replace(/^[#*_>\s]+|[#*_:\s]+$/g, '').trim().toLowerCase();
+    if (pFirst.length >= 6 && pFirst.length <= 90 && pFirst === cFirst) return true;
+    var stop = { that: 1, this: 1, with: 1, from: 1, have: 1, were: 1, been: 1, into: 1, over: 1, back: 1, down: 1, your: 1, their: 1, there: 1, they: 1, them: 1, what: 1, when: 1, where: 1, while: 1, would: 1, could: 1, should: 1, about: 1, through: 1, around: 1, against: 1, before: 1, after: 1, still: 1, just: 1, like: 1, more: 1, some: 1, then: 1, than: 1, very: 1, even: 1, only: 1, felt: 1, feel: 1, body: 1, hand: 1, hands: 1 };
+    function openingWordSet(str) {
+      var words = str.slice(0, 1500).toLowerCase().match(/[a-z]{4,}/g) || [];
+      var set = {};
+      var count = 0;
+      for (var i = 0; i < words.length && count < 120; i++) {
+        var w = words[i];
+        if (!stop[w] && !set[w]) { set[w] = 1; count++; }
+      }
+      return { set: set, count: count };
+    }
+    var s1 = openingWordSet(prevClean);
+    var s2 = openingWordSet(curClean);
+    var denom = Math.min(s1.count, s2.count);
+    if (denom < 20) return false;
+    var shared = 0;
+    Object.keys(s1.set).forEach(function (w) { if (s2.set[w]) shared++; });
+    return shared >= 14 && (shared / denom) >= 0.32;
+  }
 
   var PAGE_W_TWIPS = 8504;
   var PAGE_H_TWIPS = 23811;
@@ -481,18 +556,19 @@
 
   /* --- Smart Retry, Self-Audit, Alternate Plot & Back-Patch Classifier --- */
   function isSelfAuditPromptText(t) {
-    var head = String(t || '').trim().slice(0, 420);
+    var head = stripLeadingTimestamp(t).slice(0, 420);
     return /\*{0,2}\s*Self-Audit\s+Prompt\s*:?\*{0,2}/i.test(head) ||
       /\bScan\s+your\s+response\s+against\s+the\s+Consolidated\s+Editorial\s+Principles\b/i.test(head) ||
       (/\bConsolidated\s+Editorial\s+Principles\b/i.test(head) && /\bRevise\s+any\s+violations\s+found\b/i.test(String(t || '')));
   }
 
-  function classifyUserTurn(promptText) {
-    var t = (promptText || '').trim();
+  function classifyUserTurn(promptText, prevAiText, curAiText) {
+    var t = stripLeadingTimestamp(promptText);
 
     if (isSelfAuditPromptText(t)) {
       return {
         mode: 'retry_fix',
+        kind: 'self_audit_retry',
         isSelfAudit: true,
         isAlternatePlot: false,
         uncertain: false,
@@ -502,13 +578,14 @@
     }
 
     if (isBackPatchPromptText(t)) {
-      return { mode: 'back_patch', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '↩️ Back-Patch Turn (Skipped Self)', reason: 'Back-patch correction (skips itself, keeps preceding answer)' };
+      return { mode: 'back_patch', kind: 'back_patch', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '↩️ Back-Patch Turn (Skipped Self)', reason: 'Back-patch correction (skips itself, keeps preceding answer)' };
     }
 
     /* Check Plot Changes / Alternate Branches FIRST (even if phrased as "Try again, but...") */
     if (/\b(?:change\s+(?:the\s+)?plot|different\s+plot|alternate\s+plot|alt\s+plot|new\s+direction|different\s+direction|plot\s+twist|different\s+ending|different\s+outcome|alternate\s+version|change\s+what\s+happens|go\s+a\s+different\s+way|try\s+a\s+different|instead\s+have\s+(?:him|her|them|us)|this\s+time\s+(?:have|she|he|they|make\s+(?:him|her|them))|instead\s+(?:she|he|they)\b|branch\s+where|what\s+if\b|change\s+the\s+scene\s+so)\b/i.test(t)) {
       return {
         mode: 'followup',
+        kind: 'plot_change',
         isSelfAudit: false,
         isAlternatePlot: true,
         uncertain: true,
@@ -517,16 +594,74 @@
       };
     }
 
-    if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory)/i.test(t) ||
-        /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|it\s+would\s+be\s+then|not\s+really\s+a?\s*[a-z]+|tone\s+down\s+the|less\s+meta|too\s+clinical)\b/i.test(t)) {
-      return { mode: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '🔀 Appended Retry', reason: 'Description / presentation correction' };
+    if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory|make\s+it\s+(?:less|more|longer)|the\s+answer\s+should\s+be|your\s+pacing|pacing\s+is|i\s+would\s+like\s+it\s+if|can\s+you\s+(?:make|expand|lengthen|slow|adjust|tweak|shift))/i.test(t) ||
+        /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|it\s+would\s+be\s+then|not\s+really\s+a?\s*[a-z]+|tone\s+down\s+the|less\s+meta|too\s+clinical|answer\s+should\s+be\s+longer|doubl(?:e|ing)\s+(?:of\s+)?the\s+(?:length|size|word)|pacing\s+is\s+too\s+rushed|too\s+rushed|word\s+(?:count|padding)|extra\s+word\s+padding|scenes?\s+to\s+breath|pace\s+naturally|expand(?:ing)?\s+with\s+more\s+detail|happens\s+(?:around|earlier|later|before|after)\s+the\s+time|remember\s+this\s+is\s+all|again\s+(?:he|she|they)\s+won'?t)\b/i.test(t)) {
+      return { mode: 'retry_fix', kind: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '🔀 Appended Retry', reason: 'Description / pacing / story-element rewrite' };
     }
 
     if (/^(?:actually|wait|instead|make\s+it|change\s+the|revise)\b/i.test(t) || (/"[^"]{10,}"/.test(t) && t.length < 480)) {
-      return { mode: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: true, badge: '⚠️ Possible Appended Retry', reason: 'Possible inline description tweak — verify if retry or plot continuation' };
+      return { mode: 'retry_fix', kind: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: true, badge: '⚠️ Possible Appended Retry', reason: 'Possible inline description tweak — verify if retry or plot continuation' };
     }
 
-    return { mode: 'followup', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '', reason: 'Story continuation' };
+    if (prevAiText && curAiText && isSameStoryRewrite(prevAiText, curAiText)) {
+      return { mode: 'retry_fix', kind: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '🔀 Same-Story Rewrite', reason: 'Detected same-story rewrite/expansion based on matching opening scene/title' };
+    }
+
+    return { mode: 'followup', kind: 'followup', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '', reason: 'Story continuation' };
+  }
+
+  function applyTurnNatureAndOverrides(turnsList) {
+    var lastStoryAnsText = '';
+    var kindLabelMap = {
+      followup: '📑 New Entry',
+      plot_change: '🔀 Alternate Plot (New Entry)',
+      retry_fix: '🔁 Appended Retry',
+      self_audit_retry: '🔍 Self-Audit Retry',
+      back_patch: '↩️ Skip Back-Patch'
+    };
+
+    turnsList.forEach(function (turn, idx) {
+      var pg = turn.pages[turn.activePageIdx] || turn.pages[0];
+      if (!pg) return;
+      if (idx === 0) {
+        if (pg.assistantPreviewText) lastStoryAnsText = pg.assistantPreviewText;
+        return;
+      }
+
+      var autoCls = classifyUserTurn(pg.promptText || '', lastStoryAnsText, pg.assistantPreviewText || '');
+      var manualKind = getManualNatureOverride(pg.promptText || '');
+      turn.autoSuggestion = null;
+
+      if (manualKind) {
+        var manualMode = mapNatureKindToExportMode(manualKind);
+        turn.mode = manualMode;
+        turn.userLocked = true;
+        turn.uncertain = false;
+        turn.skippedAsPatched = (manualMode === 'back_patch');
+        pg.included = !turn.skippedAsPatched;
+        turn.scanFlaggedBadge = '🏷️ Manual: ' + (kindLabelMap[manualKind] || manualMode);
+        if (autoCls.mode !== manualMode) {
+          turn.autoSuggestion = {
+            mode: autoCls.mode,
+            kind: autoCls.kind,
+            label: kindLabelMap[autoCls.kind] || autoCls.mode,
+            badge: autoCls.badge || '',
+            reason: autoCls.reason || ''
+          };
+        }
+      } else if (!turn.userLocked) {
+        turn.mode = turn.skippedAsPatched ? 'back_patch' : autoCls.mode;
+        turn.uncertain = autoCls.uncertain;
+        turn.reason = autoCls.reason;
+        turn.skippedAsPatched = (turn.mode === 'back_patch');
+        if (turn.skippedAsPatched) pg.included = false;
+        turn.scanFlaggedBadge = autoCls.badge || (turn.skippedAsPatched ? '↩️ Back-Patch Turn (Skipped Self)' : '');
+      }
+
+      if (turn.mode !== 'back_patch' && pg.assistantPreviewText) {
+        lastStoryAnsText = pg.assistantPreviewText;
+      }
+    });
   }
 
   function extractCleanUserPromptText(userNode) {
@@ -757,6 +892,9 @@
         }
       }
     });
+
+    /* Reconcile same-story rewrites AND saved manual tags from live 🏷️ Tags Mode */
+    applyTurnNatureAndOverrides(domTurns);
 
     var extractedTitle = sidebarTitle;
     if (domTurns.length > 0) {
@@ -1463,13 +1601,8 @@
         turn.activePageIdx = nextIdx;
         var viewedPg = turn.pages[nextIdx];
 
-        if (turnIdx > 0 && viewedPg && !turn.userLocked) {
-          var pgCls = classifyUserTurn(viewedPg.promptText || '');
-          turn.mode = pgCls.mode;
-          turn.uncertain = pgCls.uncertain;
-          turn.reason = pgCls.reason;
-          turn.skippedAsPatched = (pgCls.mode === 'back_patch');
-          turn.scanFlaggedBadge = pgCls.badge || '';
+        if (turnIdx > 0 && viewedPg) {
+          applyTurnNatureAndOverrides(extracted.turns);
         }
 
         if (syncPreviewAndFollowBranch && viewedPg && Array.isArray(viewedPg.downstreamChain) && viewedPg.downstreamChain.length > 0) {
@@ -1676,18 +1809,45 @@
               el('span', {
                 className: 'tm-dx-pill' + (turn.mode === 'followup' ? ' active-sky' : ''),
                 text: '📑 New Entry',
-                onClick: function () { turn.mode = 'followup'; turn.skippedAsPatched = false; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = ''; activePage.included = true; renderManagerBody(); }
+                onClick: function () {
+                  turn.mode = 'followup'; turn.skippedAsPatched = false; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = ''; activePage.included = true;
+                  if (activePage.promptText) saveManualNatureOverride(activePage.promptText, 'followup');
+                  applyTurnNatureAndOverrides(extracted.turns);
+                  renderManagerBody();
+                }
               }),
               el('span', {
                 className: 'tm-dx-pill' + (turn.mode === 'retry_fix' ? ' active-violet' : ''),
                 text: '🔀 Appended Retry',
-                onClick: function () { turn.mode = 'retry_fix'; turn.skippedAsPatched = false; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = ''; activePage.included = true; renderManagerBody(); }
+                onClick: function () {
+                  turn.mode = 'retry_fix'; turn.skippedAsPatched = false; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = ''; activePage.included = true;
+                  if (activePage.promptText) saveManualNatureOverride(activePage.promptText, 'retry_fix');
+                  applyTurnNatureAndOverrides(extracted.turns);
+                  renderManagerBody();
+                }
               }),
               el('span', {
                 className: 'tm-dx-pill' + (turn.mode === 'back_patch' ? ' active-amber' : ''),
                 text: '↩️ Skip Back-Patch',
-                onClick: function () { turn.mode = 'back_patch'; turn.skippedAsPatched = true; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = '↩️ Back-Patch Turn (Skipped Self)'; activePage.included = false; renderManagerBody(); }
+                onClick: function () {
+                  turn.mode = 'back_patch'; turn.skippedAsPatched = true; turn.uncertain = false; turn.userLocked = true; turn.scanFlaggedBadge = '↩️ Back-Patch Turn (Skipped Self)'; activePage.included = false;
+                  if (activePage.promptText) saveManualNatureOverride(activePage.promptText, 'back_patch');
+                  applyTurnNatureAndOverrides(extracted.turns);
+                  renderManagerBody();
+                }
               }),
+              turn.autoSuggestion ? el('span', {
+                className: 'tm-dx-pill active-amber',
+                title: 'Export auto-detector thinks this is ' + turn.autoSuggestion.label + '. Click to clear your manual tag and revert to Auto.',
+                text: '💡 Auto: ' + turn.autoSuggestion.label + ' (Revert)',
+                onClick: function () {
+                  if (activePage.promptText) saveManualNatureOverride(activePage.promptText, null);
+                  turn.userLocked = false;
+                  turn.autoSuggestion = null;
+                  applyTurnNatureAndOverrides(extracted.turns);
+                  renderManagerBody();
+                }
+              }) : null,
               turn.uncertain ? el('span', { className: 'tm-dx-pill active-amber', title: turn.reason, text: '⚠️ Uncertain' }) : null
             ]);
           }

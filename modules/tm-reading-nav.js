@@ -639,9 +639,11 @@
   var TurnFolder = (function () {
     var OVERRIDES_KEY = 'tm_turn_fold_overrides_v2';
     var READ_MODE_KEY = 'tm_turn_read_mode_v2'; // Stores "Auto-Fold Completed Patches" preference (backward-compatible key)
+    var NATURE_OVERRIDES_KEY = 'tm_turn_nature_overrides_v1'; // Shared per-chat manual Turn Nature overrides (live chat + Book Read Mode + DOCX Exporter)
     var STYLE_ID = 'tm-ext-turnfolder-style';
     var BOOK_BTN_ID = 'tm-book-readmode-btn';
     var TAGS_BTN_ID = 'tm-turn-tags-btn';
+    var TAG_PICKER_ID = 'tm-tf-tag-picker-menu';
 
     function loadJSON(key, fallback) {
       try {
@@ -654,6 +656,133 @@
     function saveJSON(key, val) {
       try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
     }
+
+    function stripLeadingTimestamp(txt) {
+      return String(txt || '')
+        .replace(/^\s*(?:Prompt\s*#\d+\s*[:\-–—]?\s*)?/i, '')
+        .replace(/^\s*(?:\d{1,2}:\d{2}(?:\s*[AP]M)?\s*)+/i, '')
+        .trim();
+    }
+
+    function makePromptFingerprint(txt) {
+      return stripLeadingTimestamp(txt).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 56);
+    }
+
+    function getNatureOverridesForChat() {
+      var all = loadJSON(NATURE_OVERRIDES_KEY, {});
+      var ck = getChatKey();
+      return (all && all[ck] && typeof all[ck] === 'object') ? all[ck] : {};
+    }
+
+    function setNatureOverrideForPrompt(promptTxt, kind) {
+      var fp = makePromptFingerprint(promptTxt);
+      if (!fp) return;
+      var all = loadJSON(NATURE_OVERRIDES_KEY, {});
+      var ck = getChatKey();
+      if (!all[ck] || typeof all[ck] !== 'object') all[ck] = {};
+      if (!kind) delete all[ck][fp];
+      else all[ck][fp] = kind;
+      saveJSON(NATURE_OVERRIDES_KEY, all);
+    }
+
+    function isSameStoryRewrite(prevAiText, curAiText) {
+      var prevClean = stripLeadingTimestamp(prevAiText || '');
+      var curClean = stripLeadingTimestamp(curAiText || '');
+      if (prevClean.length < 120 || curClean.length < 120) return false;
+
+      /* 1. Exact matching opening title / heading line (e.g., "Letting Darkchilde" == "Letting Darkchilde") */
+      var pFirst = (prevClean.split(/\r?\n+/)[0] || '').replace(/^[#*_>\s]+|[#*_:\s]+$/g, '').trim().toLowerCase();
+      var cFirst = (curClean.split(/\r?\n+/)[0] || '').replace(/^[#*_>\s]+|[#*_:\s]+$/g, '').trim().toLowerCase();
+      if (pFirst.length >= 6 && pFirst.length <= 90 && pFirst === cFirst) return true;
+
+      /* 2. High distinctive-word overlap in the opening ~240 words (same scene restarted!) */
+      var stop = { that: 1, this: 1, with: 1, from: 1, have: 1, were: 1, been: 1, into: 1, over: 1, back: 1, down: 1, your: 1, their: 1, there: 1, they: 1, them: 1, what: 1, when: 1, where: 1, while: 1, would: 1, could: 1, should: 1, about: 1, through: 1, around: 1, against: 1, before: 1, after: 1, still: 1, just: 1, like: 1, more: 1, some: 1, then: 1, than: 1, very: 1, even: 1, only: 1, felt: 1, feel: 1, body: 1, hand: 1, hands: 1 };
+      function openingWordSet(str) {
+        var words = str.slice(0, 1500).toLowerCase().match(/[a-z]{4,}/g) || [];
+        var set = {};
+        var count = 0;
+        for (var i = 0; i < words.length && count < 120; i++) {
+          var w = words[i];
+          if (!stop[w] && !set[w]) { set[w] = 1; count++; }
+        }
+        return { set: set, count: count };
+      }
+      var s1 = openingWordSet(prevClean);
+      var s2 = openingWordSet(curClean);
+      var denom = Math.min(s1.count, s2.count);
+      if (denom < 20) return false;
+      var shared = 0;
+      Object.keys(s1.set).forEach(function (w) { if (s2.set[w]) shared++; });
+      return shared >= 14 && (shared / denom) >= 0.32;
+    }
+
+    function closeTagPickerMenu() {
+      var old = document.getElementById(TAG_PICKER_ID);
+      if (old) old.remove();
+    }
+
+    function openTagPickerMenu(anchorEl, promptTextForPair, currentKind, hasManualOverride) {
+      closeTagPickerMenu();
+      if (!anchorEl || !document.body) return;
+      var menu = document.createElement('div');
+      menu.id = TAG_PICKER_ID;
+      menu.className = 'tm-tf-tag-picker';
+      markUI(menu);
+
+      var opts = [
+        { id: 'followup', label: '📘 Story / Continuation' },
+        { id: 'plot_change', label: '🔀 Alternate Plot' },
+        { id: 'retry_fix', label: '🔁 Appended Retry (Rewrite)' },
+        { id: 'self_audit_retry', label: '🔍 Self-Audit Retry' },
+        { id: 'back_patch', label: '🩹 Inline Patch' }
+      ];
+      opts.forEach(function (o) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tm-tf-tag-opt' + (currentKind === o.id ? ' active' : '');
+        b.textContent = (currentKind === o.id ? '✓ ' : '') + o.label;
+        b.onclick = function (e) {
+          e.stopPropagation();
+          setNatureOverrideForPrompt(promptTextForPair, o.id);
+          closeTagPickerMenu();
+          lastTurnCountsSig = '';
+          renderTurnFolders(true);
+          if (Core && Core.showToast) Core.showToast('🏷️ Reassigned tag → ' + o.label + ' (saved & synced to Export)', 2200);
+        };
+        menu.appendChild(b);
+      });
+
+      if (hasManualOverride) {
+        var rst = document.createElement('button');
+        rst.type = 'button';
+        rst.className = 'tm-tf-tag-opt reset';
+        rst.textContent = '↺ Reset to Auto';
+        rst.onclick = function (e) {
+          e.stopPropagation();
+          setNatureOverrideForPrompt(promptTextForPair, null);
+          closeTagPickerMenu();
+          lastTurnCountsSig = '';
+          renderTurnFolders(true);
+          if (Core && Core.showToast) Core.showToast('↺ Restored automatic tag detection', 2000);
+        };
+        menu.appendChild(rst);
+      }
+
+      document.body.appendChild(menu);
+      var r = anchorEl.getBoundingClientRect();
+      var mW = Math.min(240, window.innerWidth - 16);
+      var left = Math.max(8, Math.min(window.innerWidth - mW - 8, r.left));
+      var top = Math.min(window.innerHeight - 230, r.bottom + 6);
+      menu.style.left = left + 'px';
+      menu.style.top = Math.max(52, top) + 'px';
+    }
+
+    document.addEventListener('click', function (e) {
+      var m = document.getElementById(TAG_PICKER_ID);
+      if (m && e.target && !m.contains(e.target) && !(e.target.closest && e.target.closest('.tm-tf-nature-pill'))) {
+        closeTagPickerMenu();
+      }
+    });
 
     var overridesByChat = loadJSON(OVERRIDES_KEY, {});
     var autoFoldPatches = localStorage.getItem(READ_MODE_KEY) === '1';
@@ -709,9 +838,15 @@
       '#' + TAGS_BTN_ID + '.active { background: rgba(139, 92, 246, 0.24); border-color: rgba(167, 139, 250, 0.72); color: #ede9fe; }',
       '@media (max-width: 767px) { #' + BOOK_BTN_ID + ' .tm-tf-book-lbl, #' + TAGS_BTN_ID + ' .tm-tf-book-lbl { display: none !important; } #' + BOOK_BTN_ID + ', #' + TAGS_BTN_ID + ' { padding: 0 7px; } }',
 
-      /* Live Turn-Nature Tag Pills (visible when 🏷️ Tags Mode is active) */
-      '.tm-tf-nature-pill { display: none; align-items: center; gap: 4px; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; border: 1px solid transparent; }',
+      /* Live Turn-Nature Tag Pills (visible & clickable to reassign when 🏷️ Tags Mode is active) */
+      '.tm-tf-nature-pill { display: none; align-items: center; gap: 4px; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; border: 1px solid transparent; cursor: pointer; transition: filter 0.12s, transform 0.12s; }',
+      '.tm-tf-nature-pill:hover { filter: brightness(1.18); transform: scale(1.03); }',
       'body.tm-turn-tags-mode .tm-tf-nature-pill { display: inline-flex; }',
+      '.tm-tf-tag-picker { position: fixed; z-index: 10045; min-width: 205px; background: #14161e; border: 1px solid rgba(167, 139, 250, 0.5); border-radius: 9px; padding: 5px; box-shadow: 0 12px 32px rgba(0,0,0,0.78); display: flex; flex-direction: column; gap: 3px; font-family: system-ui, -apple-system, sans-serif; }',
+      '.tm-tf-tag-opt { text-align: left; padding: 6px 9px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #e4e4e7; font-size: 11.5px; font-weight: 600; cursor: pointer; }',
+      '.tm-tf-tag-opt:hover { background: rgba(255,255,255,0.08); }',
+      '.tm-tf-tag-opt.active { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.55); color: #ede9fe; }',
+      '.tm-tf-tag-opt.reset { border-top: 1px solid rgba(255,255,255,0.1); margin-top: 2px; padding-top: 7px; color: #fca5a5; }',
       '.tm-tf-nature-pill.story { background: rgba(16, 185, 129, 0.15); border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; }',
       '.tm-tf-nature-pill.alt-plot { background: rgba(168, 85, 247, 0.18); border-color: rgba(192, 132, 252, 0.48); color: #e9d5ff; }',
       '.tm-tf-nature-pill.retry { background: rgba(59, 130, 246, 0.18); border-color: rgba(96, 165, 250, 0.48); color: #bfdbfe; }',
@@ -843,16 +978,16 @@
       return !!blockEl.querySelector('.tm-bp-turn-bar .tm-bp-btn.amber');
     }
 
-    /* Smart Book Read Mode & Turn-Nature Classifier (mirrors Export Manager + Self-Audit Retry + Alternate Plot!) */
+    /* Smart Book Read Mode & Turn-Nature Classifier (mirrors Export Manager + Self-Audit Retry + Alternate Plot + Length/Pacing/Element Rewrites!) */
     function isSelfAuditPrompt(txt) {
-      var head = String(txt || '').trim().slice(0, 420);
+      var head = stripLeadingTimestamp(txt).slice(0, 420);
       return /\*{0,2}\s*Self-Audit\s+Prompt\s*:?\*{0,2}/i.test(head) ||
         /\bScan\s+your\s+response\s+against\s+the\s+Consolidated\s+Editorial\s+Principles\b/i.test(head) ||
         (/\bConsolidated\s+Editorial\s+Principles\b/i.test(head) && /\bRevise\s+any\s+violations\s+found\b/i.test(String(txt || '')));
     }
 
     function classifyPromptForBookMode(promptText, isPatchFlag) {
-      var t = String(promptText || '').trim();
+      var t = stripLeadingTimestamp(promptText);
       /* Self-Audit Prompt is an Appended Retry (rewrites the story cleanly, superseding the draft above!) */
       if (isSelfAuditPrompt(t)) {
         return 'self_audit_retry';
@@ -864,9 +999,9 @@
       if (/\b(?:change\s+(?:the\s+)?plot|different\s+plot|alternate\s+plot|alt\s+plot|new\s+direction|different\s+direction|plot\s+twist|different\s+ending|different\s+outcome|alternate\s+version|change\s+what\s+happens|go\s+a\s+different\s+way|try\s+a\s+different|instead\s+have\s+(?:him|her|them|us)|this\s+time\s+(?:have|she|he|they|make\s+(?:him|her|them))|instead\s+(?:she|he|they)\b|branch\s+where|what\s+if\b|change\s+the\s+scene\s+so)\b/i.test(t)) {
         return 'plot_change';
       }
-      /* Pure tone / style / description retry corrections (hides self + superseded answer above!) */
-      if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory|make\s+it\s+(?:less|more)|actually\b|wait\b|instead\b|revise\b)/i.test(t) ||
-          /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|tone\s+down\s+the|less\s+meta|too\s+clinical)\b/i.test(t) ||
+      /* Pure tone / style / length / pacing / story-element adjustment rewrites (supersedes earlier draft above!) */
+      if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory|make\s+it\s+(?:less|more|longer)|actually\b|wait\b|instead\b|revise\b|the\s+answer\s+should\s+be|your\s+pacing|pacing\s+is|i\s+would\s+like\s+it\s+if|can\s+you\s+(?:make|expand|lengthen|slow|adjust|tweak|shift))/i.test(t) ||
+          /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|tone\s+down\s+the|less\s+meta|too\s+clinical|answer\s+should\s+be\s+longer|doubl(?:e|ing)\s+(?:of\s+)?the\s+(?:length|size|word)|pacing\s+is\s+too\s+rushed|too\s+rushed|word\s+(?:count|padding)|extra\s+word\s+padding|scenes?\s+to\s+breath|pace\s+naturally|expand(?:ing)?\s+with\s+more\s+detail|happens\s+(?:around|earlier|later|before|after)\s+the\s+time|remember\s+this\s+is\s+all|again\s+(?:he|she|they)\s+won'?t)\b/i.test(t) ||
           (/"[^"]{10,}"/.test(t) && t.length < 480)) {
         return 'retry_fix';
       }
@@ -874,12 +1009,12 @@
     }
 
     function isAuditReportReplyText(txt) {
-      var head = String(txt || '').trim().slice(0, 300);
+      var head = stripLeadingTimestamp(txt).slice(0, 300);
       return /\b(?:AUDIT\s+REPORT|DEEP\s+CRITIC|Style\s+Audit|Craft\s+Audit)\b/i.test(head) && /\[P\d+\]/.test(String(txt || '').slice(0, 1200));
     }
 
     function summarizePromptOneLine(txt) {
-      var clean = String(txt || '').replace(/^Prompt\s*#\d+\s*[:\-–—]?\s*/i, '').replace(/\s+/g, ' ').trim();
+      var clean = stripLeadingTimestamp(txt).replace(/\s+/g, ' ').trim();
       return clean.length > 105 ? (clean.slice(0, 105) + '…') : clean;
     }
 
@@ -977,24 +1112,40 @@
           prevWasPatchPrompt = (m.role === 'user' && m.isPatch);
         });
 
-        /* Pass 1B: Shared Turn-Nature Classification for BOTH Book Read Mode AND 🏷️ Tags Mode */
+        /* Pass 1B: Shared Turn-Nature Classification (Manual Overrides + Prompt Classifier + Same-Story Answer Overlap!) */
         if (isBookReadMode || isTagsMode) {
+          var manualNatureMap = getNatureOverridesForChat();
           var lastStoryAiItem = null;
+          var lastUserItem = null;
           var lastUserKind = 'initial';
-          metaList.forEach(function (m) {
+
+          metaList.forEach(function (m, idx) {
             if (m.role === 'user') {
+              var pTxt = m.txt || getCleanText(m.el);
+              m.cleanPromptText = stripLeadingTimestamp(pTxt);
+              m.promptFp = makePromptFingerprint(pTxt);
+              m.manualKind = (m.seq > 1 && m.promptFp && manualNatureMap[m.promptFp]) ? manualNatureMap[m.promptFp] : '';
+
               if (m.seq === 1) {
                 m.bookKind = 'initial';
                 m.natureTag = { cls: 'story', text: '📘 Opening Prompt' };
               } else {
-                var pTxt = m.txt || getCleanText(m.el);
-                m.bookKind = classifyPromptForBookMode(pTxt, m.isPatch);
+                var nextAiItem = (idx + 1 < metaList.length && metaList[idx + 1].role === 'ai') ? metaList[idx + 1] : null;
+                var nextAiTxt = nextAiItem ? (nextAiItem.txt || getCleanText(nextAiItem.el)) : '';
+                var prevAiTxt = lastStoryAiItem ? (lastStoryAiItem.txt || getCleanText(lastStoryAiItem.el)) : '';
+
+                var detectedKind = classifyPromptForBookMode(pTxt, m.isPatch);
+                /* Same-story rewrite check: if prompt looked like generic followup, check if the new AI answer restarted the SAME story! */
+                if (detectedKind === 'followup' && prevAiTxt && nextAiTxt && isSameStoryRewrite(prevAiTxt, nextAiTxt)) {
+                  detectedKind = 'retry_fix';
+                }
+                m.bookKind = m.manualKind || detectedKind;
+
                 if (m.bookKind === 'back_patch') {
                   m.bookHideRow = true;
                   m.natureTag = { cls: 'patch', text: '🩹 Inline Patch' };
-                  if (m.pairedAnswerItem) m.pairedAnswerItem.bookHideRow = true;
+                  if (nextAiItem) nextAiItem.bookHideRow = true;
                 } else if (m.bookKind === 'self_audit_retry') {
-                  /* Self-Audit Prompt = Appended Retry: hides self + pre-audit draft above, keeps rewritten story! */
                   m.bookHideRow = true;
                   m.natureTag = { cls: 'self-audit', text: '🔍 Self-Audit Retry' };
                   if (lastStoryAiItem && !lastStoryAiItem.bookHideRow) {
@@ -1002,7 +1153,6 @@
                     lastStoryAiItem.supersededBy = 'Self-Audit';
                   }
                 } else if (m.bookKind === 'retry_fix') {
-                  /* Pure tone/description retry: hides self + superseded answer above, keeps rewritten story! */
                   m.bookHideRow = true;
                   m.natureTag = { cls: 'retry', text: '🔁 Appended Retry' };
                   if (lastStoryAiItem && !lastStoryAiItem.bookHideRow) {
@@ -1015,15 +1165,36 @@
                   m.natureTag = { cls: 'story', text: '📖 Story Direction' };
                 }
               }
+              lastUserItem = m;
               lastUserKind = m.bookKind;
             } else {
               /* Assistant turn */
               var aTxt = m.txt || getCleanText(m.el);
-              if (isAuditReportReplyText(aTxt)) {
+              m.ownerUserItem = lastUserItem;
+              var ownerManual = lastUserItem ? lastUserItem.manualKind : '';
+              if (ownerManual) {
+                m.bookKind = ownerManual;
+                if (ownerManual === 'back_patch') {
+                  m.bookHideRow = true;
+                  m.natureTag = { cls: 'patch', text: '🩹 Inline Patch' };
+                } else if (ownerManual === 'self_audit_retry') {
+                  m.natureTag = { cls: 'self-audit', text: '🔍 Self-Audit Rewrite' };
+                  lastStoryAiItem = m;
+                } else if (ownerManual === 'retry_fix') {
+                  m.natureTag = { cls: 'retry', text: '🔁 Appended Retry' };
+                  lastStoryAiItem = m;
+                } else if (ownerManual === 'plot_change') {
+                  m.natureTag = { cls: 'alt-plot', text: '🔀 Alternate Plot' };
+                  lastStoryAiItem = m;
+                } else {
+                  m.natureTag = { cls: 'story', text: '📘 Story' };
+                  lastStoryAiItem = m;
+                }
+              } else if (isAuditReportReplyText(aTxt)) {
                 m.bookHideRow = true;
                 m.natureTag = { cls: 'audit-rep', text: '🧠 Audit Report' };
                 if (m.controlledByPrompt) m.controlledByPrompt.bookHideRow = true;
-              } else if (m.isPatch) {
+              } else if (m.isPatch || lastUserKind === 'back_patch') {
                 m.bookHideRow = true;
                 m.natureTag = { cls: 'patch', text: '🩹 Inline Patch' };
                 if (m.controlledByPrompt) m.controlledByPrompt.bookHideRow = true;
@@ -1171,17 +1342,31 @@
             }
           }
 
-          /* Render live Turn-Nature Tag pill on the strip when 🏷️ Tags Mode is active */
+          /* Render clickable live Turn-Nature Tag pill on the strip when 🏷️ Tags Mode is active */
           if (m.existingStrip) {
             var oldNature = m.existingStrip.querySelector('.tm-tf-nature-pill');
             if (isTagsMode && m.natureTag) {
               if (!oldNature) {
-                oldNature = document.createElement('span');
+                oldNature = document.createElement('button');
+                oldNature.type = 'button';
                 var rActs = m.existingStrip.querySelector('.tm-tf-strip-actions') || m.existingStrip;
                 rActs.insertBefore(oldNature, rActs.firstChild);
               }
+              var ownerPrompt = m.role === 'user' ? m : m.ownerUserItem;
+              var canReassign = !!(ownerPrompt && ownerPrompt.seq > 1 && ownerPrompt.cleanPromptText);
+              var isManualTagged = !!(ownerPrompt && ownerPrompt.manualKind);
               oldNature.className = 'tm-tf-nature-pill ' + m.natureTag.cls;
-              oldNature.textContent = m.natureTag.text;
+              oldNature.textContent = m.natureTag.text + (isManualTagged ? ' ★' : '') + (canReassign ? ' ▾' : '');
+              oldNature.title = canReassign
+                ? 'Click to reassign this turn’s tag (saved & synced to Book Read Mode + DOCX Export)'
+                : m.natureTag.text;
+              oldNature.onclick = canReassign ? (function (capturedPromptTxt, capturedCurKind, capturedManual, capturedBtn) {
+                return function (ev) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  openTagPickerMenu(capturedBtn, capturedPromptTxt, capturedCurKind, capturedManual);
+                };
+              })(ownerPrompt.cleanPromptText, ownerPrompt.bookKind, isManualTagged, oldNature) : null;
             } else if (oldNature) {
               oldNature.remove();
             }
