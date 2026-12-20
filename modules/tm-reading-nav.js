@@ -868,8 +868,8 @@
       'body.tm-book-read-mode .tm-tf-book-summary-row { display: flex; }',
       'body.tm-book-read-mode .tm-tf-book-prompt-collapsed { background: transparent !important; padding: 0 !important; width: 100% !important; box-shadow: none !important; border: none !important; }',
       'body.tm-book-read-mode .tm-tf-book-prompt-collapsed > :not(.tm-tf-book-summary-row) { display: none !important; }',
-      /* Hide all editing chrome while Book Read Mode is active so prose reads like a clean book */
-      'body.tm-book-read-mode .tm-pml-v7-row, body.tm-book-read-mode .tm-bp-patched-pill, body.tm-book-read-mode .tm-bp-original-text, body.tm-book-read-mode .tm-bp-turn-bar, body.tm-book-read-mode .tm-tf-header-strip { display: none !important; }',
+      /* Hide all editing chrome & reasoning "Thought for Xs" blocks while Book Read Mode is active so prose reads like a clean book */
+      'body.tm-book-read-mode .tm-pml-v7-row, body.tm-book-read-mode .tm-bp-patched-pill, body.tm-book-read-mode .tm-bp-original-text, body.tm-book-read-mode .tm-bp-turn-bar, body.tm-book-read-mode .tm-tf-header-strip, body.tm-book-read-mode .tm-tf-book-thought-hidden { display: none !important; }',
       'body.tm-book-read-mode .tm-bp-patched-block { border-left: none !important; background: transparent !important; padding-left: 0 !important; }'
     ].join('\n');
 
@@ -920,18 +920,43 @@
 
     function getOuterTurnRow(innerEl) {
       if (!innerEl) return null;
+      var msgIdxRow = innerEl.closest && innerEl.closest('[class*="message-index-"]');
+      if (msgIdxRow) return msgIdxRow;
+      var respBlk = innerEl.closest && innerEl.closest('[data-element-id="response-block"]');
+      if (respBlk) return respBlk;
       var root = document.querySelector('.dynamic-chat-content-container') || document.querySelector('[data-element-id="chat-space-wrapper"]') || document.querySelector('main') || document.body;
       var best = innerEl;
       var cur = innerEl.parentElement;
       for (var up = 0; up < 7 && cur && cur !== root && cur !== document.body; up++) {
-        var aiC = cur.querySelectorAll('[data-element-id="ai-response"], [data-element-id="response-block"], [data-message-role="assistant"]').length;
-        var uC = cur.querySelectorAll('[data-element-id="user-message"], [data-message-role="user"]').length;
-        if (aiC > 1 || uC > 1) break;
-        if (aiC >= 1 && uC >= 1 && !cur.matches('[data-element-id="response-block"]')) break;
+        var rbs = cur.querySelectorAll('[data-element-id="response-block"]').length;
+        if (rbs > 1) break;
         best = cur;
         cur = cur.parentElement;
       }
       return best;
+    }
+
+    function syncBookThoughtVisibility(outerRow, hideThoughts) {
+      if (!outerRow || !outerRow.querySelectorAll) return;
+      if (!hideThoughts) {
+        outerRow.querySelectorAll('.tm-tf-book-thought-hidden').forEach(function (n) {
+          n.classList.remove('tm-tf-book-thought-hidden');
+        });
+        return;
+      }
+      var btns = outerRow.querySelectorAll('button, [role="button"], [data-element-id*="think"], [data-element-id*="reasoning"]');
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        if (b.closest('[data-tm-ui="1"]')) continue;
+        var txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        if (/^(?:Thought\s+for\s+[\d.]+\s*(?:s|sec|seconds|m|min)|Thinking\b)/i.test(txt)) {
+          /* Hide the compact container row that wraps the "Thought for Xs >" toggle button */
+          var wrap = (b.parentElement && b.parentElement.children.length <= 2 && !b.parentElement.querySelector('[data-element-id="ai-response"], .prose, .markdown-body'))
+            ? b.parentElement
+            : b;
+          wrap.classList.add('tm-tf-book-thought-hidden');
+        }
+      }
     }
 
     function setTurnFoldVisualState(container, strip, folded) {
@@ -1225,6 +1250,7 @@
             m.outerRow.classList.remove('tm-tf-paired-child-hidden');
             m.outerRow.classList.toggle('tm-tf-book-hidden', !!(isBookReadMode && m.bookHideRow));
             m.outerRow.classList.toggle('tm-tf-superseded-turn', !!(isTagsMode && m.supersededBy));
+            if (m.role === 'ai') syncBookThoughtVisibility(m.outerRow, !!(isBookReadMode && !m.bookHideRow));
           }
 
           /* Book Read Mode collapsible 1-line summary divider for Story Continuation & Alternate Plot prompts (Prompt #2+) */
@@ -1449,8 +1475,8 @@
         Core.removeComposerButton(BOOK_BTN_ID);
         Core.removeComposerButton(TAGS_BTN_ID);
       }
-      document.querySelectorAll('.tm-tf-folded-hidden, .tm-tf-turn-folded, .tm-tf-paired-child-hidden, .tm-tf-paired-answer-toggle-hidden, .tm-tf-book-hidden, .tm-tf-book-prompt-collapsed, .tm-tf-superseded-turn').forEach(function (n) {
-        n.classList.remove('tm-tf-folded-hidden', 'tm-tf-turn-folded', 'tm-tf-paired-child-hidden', 'tm-tf-paired-answer-toggle-hidden', 'tm-tf-book-hidden', 'tm-tf-book-prompt-collapsed', 'tm-tf-superseded-turn');
+      document.querySelectorAll('.tm-tf-folded-hidden, .tm-tf-turn-folded, .tm-tf-paired-child-hidden, .tm-tf-paired-answer-toggle-hidden, .tm-tf-book-hidden, .tm-tf-book-prompt-collapsed, .tm-tf-superseded-turn, .tm-tf-book-thought-hidden').forEach(function (n) {
+        n.classList.remove('tm-tf-folded-hidden', 'tm-tf-turn-folded', 'tm-tf-paired-child-hidden', 'tm-tf-paired-answer-toggle-hidden', 'tm-tf-book-hidden', 'tm-tf-book-prompt-collapsed', 'tm-tf-superseded-turn', 'tm-tf-book-thought-hidden');
       });
       document.querySelectorAll('.tm-tf-header-strip, .tm-tf-book-summary-row, .tm-tf-nature-pill').forEach(function (s) {
         s.remove();

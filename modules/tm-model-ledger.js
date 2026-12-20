@@ -74,7 +74,7 @@
     var hay = (String(label || '') + ' ' + String(rawModelId || '')).toLowerCase();
     if (!hay.trim() || /\bunknown\b/.test(hay)) return 'unknown';
     if (/\b(?:anthropic|claude|sonnet|opus|haiku)\b/.test(hay)) return 'anthropic';
-    if (/\b(?:google|gemini|gemma|learnlm|hydrogen|neon|carbon)\b/.test(hay)) return 'google';
+    if (/\b(?:google|gemini|gemma|learnlm|hydrogen|neon|carbon|helium)\b/.test(hay)) return 'google';
     if (/\b(?:openai|gpt|chatgpt|o1|o3|o4)\b/.test(hay)) return 'openai';
     if (/\b(?:xai|x-ai|spacexai|grok)\b/.test(hay)) return 'xai';
     if (/\bdeepseek\b/.test(hay)) return 'deepseek';
@@ -850,7 +850,19 @@
     );
   }
 
-  function isOpenRouterSlot(turnIdx, pageNum, domUuid, modelName) {
+  function looksLikeOpenRouterModelName(modelName) {
+    var s = String(modelName || '').trim();
+    if (!s) return false;
+    return /\bopenrouter\b/i.test(s) ||
+      /^(?:openrouter|anthropic|google|openai|deepseek|xai|x-ai|meta|mistral|moonshot|qwen|cohere|perplexity)\s*:\s+/i.test(s) ||
+      s.indexOf('/') !== -1;
+  }
+
+  function isOpenRouterSlot(turnIdx, pageNum, domUuid, modelName, isManualOverride) {
+    /* For manually set / overridden models (e.g. custom "Gemini Neon"), respect the name itself — never inherit old OpenRouter flags! */
+    if (isManualOverride) {
+      return looksLikeOpenRouterModelName(modelName);
+    }
     if (domUuid && idbModelCache.orByUuid && idbModelCache.orByUuid[domUuid] !== undefined) {
       return !!idbModelCache.orByUuid[domUuid];
     }
@@ -858,9 +870,7 @@
     var ck = getCanonicalKey();
     var slotKey = ck + '#' + turnIdx + ':' + String(pageNum || '1');
     if (orSlotMap[slotKey] !== undefined) return !!orSlotMap[slotKey];
-    var s = String(modelName || '').trim();
-    /* Heuristic fallback for OpenRouter-formatted titles like "Anthropic: Claude Sonnet 4.5" or "Google: Gemini 4 Hydrogen" */
-    return /^(?:openrouter|anthropic|google|openai|deepseek|xai|meta|mistral|moonshot|qwen)\s*:\s+/i.test(s) || s.indexOf('/') !== -1;
+    return looksLikeOpenRouterModelName(modelName);
   }
 
   function setSavedModel(turnIdx, pageNum, modelName, isManual, domUuid, isOrFlag) {
@@ -875,16 +885,20 @@
     ledger[ck][tStr][pStr] = clean;
     saveJson(LEDGER_KEY, ledger);
 
+    var resolvedOrFlag = (typeof isOrFlag === 'boolean')
+      ? isOrFlag
+      : (isManual ? looksLikeOpenRouterModelName(clean) : undefined);
+
     if (domUuid) {
       uuidLedger[domUuid] = clean;
       saveJson(UUID_LEDGER_KEY, uuidLedger);
-      if (typeof isOrFlag === 'boolean') {
-        orUuidMap[domUuid] = isOrFlag;
+      if (typeof resolvedOrFlag === 'boolean') {
+        orUuidMap[domUuid] = resolvedOrFlag;
         saveJson(OR_UUID_KEY, orUuidMap);
       }
     }
-    if (typeof isOrFlag === 'boolean') {
-      orSlotMap[ck + '#' + tStr + ':' + pStr] = isOrFlag;
+    if (typeof resolvedOrFlag === 'boolean') {
+      orSlotMap[ck + '#' + tStr + ':' + pStr] = resolvedOrFlag;
       saveJson(OR_SLOT_KEY, orSlotMap);
     }
 
@@ -1093,7 +1107,7 @@
 
       var isUnknown = !saved;
       var actionText = manual ? '✎ Override' : '✎ Set';
-      var viaOr = !isUnknown && isOpenRouterSlot(turnIdx, pInfo.page, domUuid, saved);
+      var viaOr = !isUnknown && isOpenRouterSlot(turnIdx, pInfo.page, domUuid, saved, manual);
       var providerKey = isUnknown ? 'unknown' : detectModelProviderKey(saved, '');
       var cleanLabel = isUnknown ? 'Unknown' : cleanPillDisplayText(saved, providerKey);
       var text = cleanLabel + (pInfo.isPaged ? ' [' + pInfo.label + ']' : '');
