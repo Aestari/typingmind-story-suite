@@ -634,13 +634,13 @@
   })();
 
   /* =====================================================================
-     SUB-MODULE 3: TURN FOLDER + VISIBLE READ MODE TOGGLE
-     (No repeated full-chat cloning while AI is streaming)
+     SUB-MODULE 3: TURN FOLDER + AUTO-FOLD PATCHES + DISTRACTION-FREE BOOK READ MODE
      ===================================================================== */
   var TurnFolder = (function () {
     var OVERRIDES_KEY = 'tm_turn_fold_overrides_v2';
-    var READ_MODE_KEY = 'tm_turn_read_mode_v2';
+    var READ_MODE_KEY = 'tm_turn_read_mode_v2'; // Stores "Auto-Fold Completed Patches" preference (backward-compatible key)
     var STYLE_ID = 'tm-ext-turnfolder-style';
+    var BOOK_BTN_ID = 'tm-book-readmode-btn';
 
     function loadJSON(key, fallback) {
       try {
@@ -655,7 +655,9 @@
     }
 
     var overridesByChat = loadJSON(OVERRIDES_KEY, {});
-    var isReadMode = localStorage.getItem(READ_MODE_KEY) === '1';
+    var autoFoldPatches = localStorage.getItem(READ_MODE_KEY) === '1';
+    var isBookReadMode = false; // OFF by default — toggled from the top of the prompt window!
+    var bookExpandedPrompts = {};
     var active = false;
     var isRendering = false;
     var lastTurnCountsSig = '';
@@ -694,9 +696,31 @@
       '.tm-tf-folded-hidden { display: none !important; }',
       /* Pure-CSS guarantee: hides Model pill (.tm-pml-v7-row), Rescan/Clear Patch (.tm-bp-turn-bar), and all turn content whenever folded */
       '.tm-tf-turn-folded:not(:has(textarea)) > :not(.tm-tf-header-strip) { display: none !important; }',
-      /* Unified Inline Patch pair: hide paired Patch Prompt row cleanly when its Answer is folded, and hide redundant Prompt strip */
-      '.tm-tf-paired-prompt-hidden { display: none !important; }',
-      '.tm-tf-paired-prompt-strip-hidden { display: none !important; }'
+      /* Unified Inline Patch pair (controlled by Prompt shoulder): hide paired Answer row when Prompt is folded, and hide Answer's redundant fold button */
+      '.tm-tf-paired-child-hidden { display: none !important; }',
+      '.tm-tf-paired-answer-toggle-hidden { display: none !important; }',
+
+      /* Dedicated Book Read Mode button in Composer bar */
+      '#' + BOOK_BTN_ID + ' { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: #18181b; color: #d4d4d8; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 0.14s, border-color 0.14s, color 0.14s; }',
+      '#' + BOOK_BTN_ID + ':hover { background: #27272a; color: #fff; border-color: rgba(255,255,255,0.34); }',
+      '#' + BOOK_BTN_ID + '.active { background: rgba(16, 185, 129, 0.22); border-color: rgba(52, 211, 153, 0.7); color: #a7f3d0; }',
+      '@media (max-width: 519px) { #' + BOOK_BTN_ID + ' .tm-tf-book-lbl { display: none; } #' + BOOK_BTN_ID + ' { padding: 0 8px; } }',
+
+      /* Distraction-Free Book Read Mode Styling */
+      '.tm-tf-book-hidden { display: none !important; }',
+      '.tm-tf-book-summary-row { display: none; align-items: center; gap: 8px; padding: 5px 11px; margin: 2px 0; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(148, 163, 184, 0.28); color: #94a3b8; font-size: 11.5px; cursor: pointer; user-select: none; transition: background-color 0.14s, border-color 0.14s; }',
+      '.tm-tf-book-summary-row:hover { background: rgba(255,255,255,0.06); border-color: rgba(148, 163, 184, 0.5); color: #e2e8f0; }',
+      '.tm-tf-book-summary-row.alt-plot { background: rgba(168, 85, 247, 0.08); border-color: rgba(192, 132, 252, 0.42); color: #d8b4fe; }',
+      '.tm-tf-book-summary-row.alt-plot:hover { background: rgba(168, 85, 247, 0.15); border-color: rgba(192, 132, 252, 0.68); }',
+      '.tm-tf-book-sum-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.32); white-space: nowrap; flex-shrink: 0; }',
+      '.tm-tf-book-summary-row.alt-plot .tm-tf-book-sum-badge { background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border-color: rgba(192, 132, 252, 0.5); }',
+      '.tm-tf-book-sum-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; flex: 1 1 auto; min-width: 0; }',
+      'body.tm-book-read-mode .tm-tf-book-summary-row { display: flex; }',
+      'body.tm-book-read-mode .tm-tf-book-prompt-collapsed { background: transparent !important; padding: 0 !important; width: 100% !important; box-shadow: none !important; border: none !important; }',
+      'body.tm-book-read-mode .tm-tf-book-prompt-collapsed > :not(.tm-tf-book-summary-row) { display: none !important; }',
+      /* Hide all editing chrome while Book Read Mode is active so prose reads like a clean book */
+      'body.tm-book-read-mode .tm-pml-v7-row, body.tm-book-read-mode .tm-bp-patched-pill, body.tm-book-read-mode .tm-bp-original-text, body.tm-book-read-mode .tm-bp-turn-bar, body.tm-book-read-mode .tm-tf-header-strip { display: none !important; }',
+      'body.tm-book-read-mode .tm-bp-patched-block { border-left: none !important; background: transparent !important; padding-left: 0 !important; }'
     ].join('\n');
 
     function ensureStyle() {
@@ -709,8 +733,34 @@
     }
 
     function syncReadModeDockButton() {
-      /* Read Mode toggle now lives cleanly inside the 🧩 Hub menu (no extra top-bar button) */
-      if (Core) Core.removeDockButton('tm-hub-readmode-btn');
+      if (!Core) return;
+      Core.removeDockButton('tm-hub-readmode-btn');
+      if (Core.isSplitChild) return;
+      var existing = document.getElementById(BOOK_BTN_ID);
+      if (!existing && typeof Core.registerComposerButton === 'function') {
+        Core.registerComposerButton(BOOK_BTN_ID, {
+          order: 8,
+          create: function () {
+            var b = document.createElement('button');
+            b.id = BOOK_BTN_ID;
+            b.type = 'button';
+            b.title = 'Toggle Clean Book Read Mode (hides pills, patches, superseded retries & folds follow-up prompts)';
+            b.innerHTML = '<span>📖</span><span class="tm-tf-book-lbl">Read</span>';
+            markUI(b);
+            b.onclick = function (e) {
+              e.stopPropagation();
+              setBookReadMode(!isBookReadMode);
+            };
+            return b;
+          }
+        });
+        existing = document.getElementById(BOOK_BTN_ID);
+      }
+      if (existing) {
+        existing.classList.toggle('active', isBookReadMode);
+        var lbl = existing.querySelector('.tm-tf-book-lbl');
+        if (lbl) lbl.textContent = isBookReadMode ? 'Reading' : 'Read';
+      }
     }
 
     function getOuterTurnRow(innerEl) {
@@ -740,37 +790,66 @@
       container.classList.toggle('tm-tf-turn-folded', shouldHide);
 
       Array.from(container.children).forEach(function (child) {
-        if (child === strip) return;
+        if (child === strip || child.classList.contains('tm-tf-book-summary-row')) return;
         if (shouldHide) child.classList.add('tm-tf-folded-hidden');
         else child.classList.remove('tm-tf-folded-hidden');
       });
 
-      /* Sync paired Inline Patch Prompt row with its controlling Answer */
-      var pairedRow = container._tmTfPairedPromptRow;
-      var pairedEl = container._tmTfPairedPromptEl;
-      if (pairedRow) {
-        var promptEditing = !!(pairedRow.querySelector && pairedRow.querySelector('textarea'));
-        pairedRow.classList.toggle('tm-tf-paired-prompt-hidden', shouldHide && !promptEditing);
+      /* Sync paired Inline Patch Answer row with its controlling Prompt shoulder */
+      var pairedAnsRow = container._tmTfPairedAnswerRow;
+      var pairedAnsEl = container._tmTfPairedAnswerEl;
+      if (pairedAnsRow) {
+        var ansEditing = !!(pairedAnsRow.querySelector && pairedAnsRow.querySelector('textarea'));
+        pairedAnsRow.classList.toggle('tm-tf-paired-child-hidden', shouldHide && !ansEditing);
       }
-      if (pairedEl) {
-        pairedEl.classList.remove('tm-tf-turn-folded');
-        Array.from(pairedEl.children).forEach(function (ch) {
+      if (pairedAnsEl) {
+        pairedAnsEl.classList.remove('tm-tf-turn-folded');
+        Array.from(pairedAnsEl.children).forEach(function (ch) {
           ch.classList.remove('tm-tf-folded-hidden');
         });
       }
     }
 
-    function isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview) {
+    function isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview, hasNewerTurnBelow) {
       if (Object.prototype.hasOwnProperty.call(overrides, turnKey)) {
         return overrides[turnKey] === true;
       }
       if (keepOpenForReview) return false;
-      return isReadMode && isPatch;
+      return autoFoldPatches && isPatch && hasNewerTurnBelow;
     }
 
     function hasUnappliedPatchButton(blockEl) {
       if (!blockEl || !blockEl.querySelector) return false;
       return !!blockEl.querySelector('.tm-bp-turn-bar .tm-bp-btn.amber');
+    }
+
+    /* Smart Book Read Mode Classifier (mirrors Export Manager + wide Alternate Plot detection!) */
+    function classifyPromptForBookMode(promptText, isPatchFlag) {
+      var t = String(promptText || '').trim();
+      if (isPatchFlag || isPatchText(t) || /\b(?:DEEP\s+CRITIC|AUDIT\s+REPORT|Self-Audit\s+Prompt|Scan\s+your\s+response\s+against)\b/i.test(t.slice(0, 360))) {
+        return 'back_patch';
+      }
+      /* Check Plot Changes / Alternate Branches FIRST (even if phrased as "Try again, but...") */
+      if (/\b(?:change\s+(?:the\s+)?plot|different\s+plot|alternate\s+plot|alt\s+plot|new\s+direction|different\s+direction|plot\s+twist|different\s+ending|different\s+outcome|alternate\s+version|change\s+what\s+happens|go\s+a\s+different\s+way|try\s+a\s+different|instead\s+have\s+(?:him|her|them|us)|this\s+time\s+(?:have|she|he|they|make\s+(?:him|her|them))|instead\s+(?:she|he|they)\b|branch\s+where|what\s+if\b|change\s+the\s+scene\s+so)\b/i.test(t)) {
+        return 'plot_change';
+      }
+      /* Pure tone / style / description retry corrections (hides self + superseded answer above!) */
+      if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory|make\s+it\s+(?:less|more)|actually\b|wait\b|instead\b|revise\b)/i.test(t) ||
+          /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|tone\s+down\s+the|less\s+meta|too\s+clinical)\b/i.test(t) ||
+          (/"[^"]{10,}"/.test(t) && t.length < 480)) {
+        return 'retry_fix';
+      }
+      return 'followup';
+    }
+
+    function isAuditReportReplyText(txt) {
+      var head = String(txt || '').trim().slice(0, 300);
+      return /\b(?:AUDIT\s+REPORT|DEEP\s+CRITIC|Style\s+Audit|Craft\s+Audit)\b/i.test(head) && /\[P\d+\]/.test(String(txt || '').slice(0, 1200));
+    }
+
+    function summarizePromptOneLine(txt) {
+      var clean = String(txt || '').replace(/^Prompt\s*#\d+\s*[:\-–—]?\s*/i, '').replace(/\s+/g, ' ').trim();
+      return clean.length > 105 ? (clean.slice(0, 105) + '…') : clean;
     }
 
     function renderTurnFolders(forceRecheck) {
@@ -779,10 +858,11 @@
       try {
         ensureStyle();
         syncReadModeDockButton();
+        if (document.body) document.body.classList.toggle('tm-book-read-mode', isBookReadMode);
 
         var aiBlocks = Core ? Core.getAssistantBlocks() : [];
         var userBlocks = Core ? Core.getUserBlocks() : [];
-        var countsSig = getChatKey() + '|' + userBlocks.length + '|' + aiBlocks.length + '|' + (isReadMode ? '1' : '0');
+        var countsSig = getChatKey() + '|' + userBlocks.length + '|' + aiBlocks.length + '|' + (autoFoldPatches ? '1' : '0') + '|' + (isBookReadMode ? 'B1' : 'B0');
 
         /* Fast-skip when not forced, turn count hasn't changed, and every visible turn already has its fold strip mounted */
         if (!forceRecheck && countsSig === lastTurnCountsSig) {
@@ -794,7 +874,6 @@
             for (var a = 0; a < aiBlocks.length; a++) {
               var ab = aiBlocks[a];
               if (!ab.dataset.tmTfKey || !ab.querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
-              /* Also re-evaluate if a pending patch button just appeared/disappeared on a patch answer */
               var hasPendingNow = hasUnappliedPatchButton(ab) ? '1' : '0';
               if (ab.dataset.tmTfPending !== hasPendingNow) { needsWork = true; break; }
             }
@@ -816,7 +895,7 @@
         var userSeq = 0;
         var aiSeq = 0;
 
-        /* Pass 1: resolve patch status and pair each Inline Patch Prompt with its following Patch Answer */
+        /* Pass 1: resolve patch status, Book Read Mode classification, and pair each Patch Prompt with its Patch Answer */
         var metaList = combined.map(function (item) {
           var seq = item.role === 'user' ? (++userSeq) : (++aiSeq);
           var existingStrip = item.el.querySelector(':scope > .tm-tf-header-strip');
@@ -825,19 +904,22 @@
           return {
             role: item.role,
             el: item.el,
+            outerRow: getOuterTurnRow(item.el),
             seq: seq,
             existingStrip: existingStrip,
             turnKey: turnKey,
             isPatch: isPatch,
             txt: '',
-            pairedPromptItem: null,
-            controlledByAnswer: false
+            bookKind: '',
+            pairedAnswerItem: null,
+            controlledByPrompt: null,
+            bookHideRow: false
           };
         });
 
         var prevWasPatchPrompt = false;
         metaList.forEach(function (m, idx) {
-          var needText = !m.existingStrip || !m.turnKey || forceRecheck || (m.role === 'ai' && prevWasPatchPrompt && !m.isPatch);
+          var needText = !m.existingStrip || !m.turnKey || forceRecheck || isBookReadMode || (m.role === 'ai' && prevWasPatchPrompt && !m.isPatch);
           if (needText) {
             m.txt = getCleanText(m.el);
             if (m.txt) {
@@ -849,23 +931,91 @@
               m.el.dataset.tmTfPatch = m.isPatch ? '1' : '0';
             }
           }
+          /* Pair Patch Prompt (controller on Prompt's shoulder) with its following Patch Answer */
           if (m.role === 'ai' && idx > 0 && metaList[idx - 1].role === 'user' && metaList[idx - 1].isPatch) {
             m.isPatch = true;
             m.el.dataset.tmTfPatch = '1';
-            m.pairedPromptItem = metaList[idx - 1];
-            metaList[idx - 1].controlledByAnswer = true;
+            metaList[idx - 1].pairedAnswerItem = m;
+            m.controlledByPrompt = metaList[idx - 1];
           }
           prevWasPatchPrompt = (m.role === 'user' && m.isPatch);
         });
 
-        /* Pass 2: mount strips, wire unified Answer-controlled fold, and add Go to Patched on Inline Patch Answers */
-        metaList.forEach(function (m) {
-          /* Reset stale pairing links cleanly before re-linking */
-          m.el._tmTfPairedPromptEl = null;
-          m.el._tmTfPairedPromptRow = null;
-          var ownOuterRow = getOuterTurnRow(m.el);
-          if (ownOuterRow && !m.controlledByAnswer) {
-            ownOuterRow.classList.remove('tm-tf-paired-prompt-hidden');
+        /* Pass 1B: Book Read Mode smart hiding & superseded-answer detection */
+        if (isBookReadMode) {
+          var lastStoryAiItem = null;
+          metaList.forEach(function (m, idx) {
+            if (m.role === 'user') {
+              if (m.seq === 1) {
+                m.bookKind = 'initial';
+              } else {
+                var pTxt = m.txt || getCleanText(m.el);
+                m.bookKind = classifyPromptForBookMode(pTxt, m.isPatch);
+                if (m.bookKind === 'back_patch') {
+                  m.bookHideRow = true;
+                  if (m.pairedAnswerItem) m.pairedAnswerItem.bookHideRow = true;
+                } else if (m.bookKind === 'retry_fix') {
+                  /* Hide the tone/description retry prompt AND hide the superseded old story answer above it! */
+                  m.bookHideRow = true;
+                  if (lastStoryAiItem && !lastStoryAiItem.bookHideRow) {
+                    lastStoryAiItem.bookHideRow = true;
+                  }
+                }
+              }
+            } else {
+              /* Assistant turn */
+              var aTxt = m.txt || getCleanText(m.el);
+              if (m.isPatch || isAuditReportReplyText(aTxt)) {
+                m.bookHideRow = true;
+                if (m.controlledByPrompt) m.controlledByPrompt.bookHideRow = true;
+              } else if (!m.bookHideRow) {
+                lastStoryAiItem = m;
+              }
+            }
+          });
+        }
+
+        /* Pass 2: mount strips, wire Prompt-shoulder fold + Answer Go-to-Patched, and apply Book Read Mode */
+        metaList.forEach(function (m, idx) {
+          m.el._tmTfPairedAnswerEl = null;
+          m.el._tmTfPairedAnswerRow = null;
+          m.el._tmTfControlledByPromptEl = null;
+
+          if (m.outerRow) {
+            m.outerRow.classList.remove('tm-tf-paired-child-hidden');
+            m.outerRow.classList.toggle('tm-tf-book-hidden', !!(isBookReadMode && m.bookHideRow));
+          }
+
+          /* Book Read Mode collapsible 1-line summary divider for Story Continuation & Alternate Plot prompts (Prompt #2+) */
+          var existingSummary = m.el.querySelector(':scope > .tm-tf-book-summary-row');
+          var wantSummary = isBookReadMode && m.role === 'user' && !m.bookHideRow && (m.bookKind === 'followup' || m.bookKind === 'plot_change');
+          if (wantSummary) {
+            var isAlt = m.bookKind === 'plot_change';
+            var pSummaryTxt = summarizePromptOneLine(m.txt || getCleanText(m.el));
+            if (!existingSummary) {
+              existingSummary = document.createElement('div');
+              existingSummary.className = 'tm-tf-book-summary-row' + (isAlt ? ' alt-plot' : '');
+              markUI(existingSummary);
+              (function (capturedKey, capturedEl) {
+                existingSummary.addEventListener('click', function (e) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  bookExpandedPrompts[capturedKey] = !bookExpandedPrompts[capturedKey];
+                  capturedEl.classList.toggle('tm-tf-book-prompt-collapsed', !bookExpandedPrompts[capturedKey]);
+                });
+              })(m.turnKey, m.el);
+              m.el.insertBefore(existingSummary, m.el.firstChild);
+            } else {
+              existingSummary.className = 'tm-tf-book-summary-row' + (isAlt ? ' alt-plot' : '');
+            }
+            existingSummary.innerHTML =
+              '<span class="tm-tf-book-sum-badge">' + (isAlt ? '🔀 Alternate Plot' : '📖 Story Direction') + '</span>' +
+              '<span class="tm-tf-book-sum-text">"' + pSummaryTxt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '"</span>' +
+              '<span style="font-size:10px;opacity:0.75;flex-shrink:0;">▾</span>';
+            m.el.classList.toggle('tm-tf-book-prompt-collapsed', !bookExpandedPrompts[m.turnKey]);
+          } else {
+            if (existingSummary) existingSummary.remove();
+            m.el.classList.remove('tm-tf-book-prompt-collapsed');
           }
 
           if (!m.existingStrip) {
@@ -934,7 +1084,9 @@
             rightActs.appendChild(btn);
             strip.appendChild(leftGroup);
             strip.appendChild(rightActs);
-            m.el.insertBefore(strip, m.el.firstChild);
+            var insertAnchor = m.el.querySelector(':scope > .tm-tf-book-summary-row');
+            if (insertAnchor && insertAnchor.nextSibling) m.el.insertBefore(strip, insertAnchor.nextSibling);
+            else m.el.insertBefore(strip, m.el.firstChild);
             m.existingStrip = strip;
           } else {
             m.existingStrip.classList.toggle('is-patch-turn', m.isPatch);
@@ -949,7 +1101,7 @@
             }
           }
 
-          /* Ensure right-side "↗ Go to Patched" button exists on Inline Patch Answers */
+          /* Keep "↗ Go to Patched" strictly on the Answer window */
           if (m.role === 'ai' && m.isPatch && m.existingStrip) {
             var actsBox = m.existingStrip.querySelector('.tm-tf-strip-actions') || m.existingStrip;
             if (!actsBox.querySelector('.tm-tf-jump-btn')) {
@@ -976,25 +1128,41 @@
             }
           }
 
-          /* If this Prompt is paired with a Patch Answer, hide its own fold strip (Answer controls both!) */
-          if (m.controlledByAnswer && m.existingStrip) {
-            m.existingStrip.classList.add('tm-tf-paired-prompt-strip-hidden');
+          /* If this Answer is paired under a Patch Prompt, hide ONLY the Answer's Fold/Unfold button (keep ↗ Go to Patched on Answer!) */
+          if (m.controlledByPrompt) {
+            m.el._tmTfControlledByPromptEl = m.controlledByPrompt.el;
+            var ansToggle = m.existingStrip ? m.existingStrip.querySelector('.tm-tf-toggle-btn') : null;
+            if (ansToggle) ansToggle.classList.add('tm-tf-paired-answer-toggle-hidden');
+            if (m.existingStrip) m.existingStrip.classList.remove('is-folded');
             m.el.classList.remove('tm-tf-turn-folded');
+            var ansPending = hasUnappliedPatchButton(m.el);
+            m.el.dataset.tmTfPending = ansPending ? '1' : '0';
             return;
           } else if (m.existingStrip) {
-            m.existingStrip.classList.remove('tm-tf-paired-prompt-strip-hidden');
+            var ownToggle = m.existingStrip.querySelector('.tm-tf-toggle-btn');
+            if (ownToggle) ownToggle.classList.remove('tm-tf-paired-answer-toggle-hidden');
           }
 
-          if (m.pairedPromptItem) {
-            m.el._tmTfPairedPromptEl = m.pairedPromptItem.el;
-            m.el._tmTfPairedPromptRow = getOuterTurnRow(m.pairedPromptItem.el);
+          /* Link controlling Prompt shoulder to its paired Answer below */
+          var pairedAns = m.pairedAnswerItem;
+          if (pairedAns) {
+            m.el._tmTfPairedAnswerEl = pairedAns.el;
+            m.el._tmTfPairedAnswerRow = pairedAns.outerRow;
           }
 
-          /* Never auto-fold an inline patch reply while it is the latest AI reply or still has an unapplied Patch button! */
-          var pendingPatchBtn = m.role === 'ai' && hasUnappliedPatchButton(m.el);
+          /* In Book Read Mode, normal turns stay unfolded (hiding/summaries are handled cleanly by Book Read Mode CSS) */
+          if (isBookReadMode) {
+            setTurnFoldVisualState(m.el, m.existingStrip, false);
+            return;
+          }
+
+          /* Auto-Fold Completed Patches: ONLY auto-fold once a newer prompt/turn exists below this pair AND no unapplied Patch button remains */
+          var endPairIdx = pairedAns ? (idx + 1) : idx;
+          var hasNewerTurnBelow = endPairIdx < (metaList.length - 1);
+          var pendingPatchBtn = (pairedAns && hasUnappliedPatchButton(pairedAns.el)) || (m.role === 'ai' && hasUnappliedPatchButton(m.el));
           if (m.role === 'ai') m.el.dataset.tmTfPending = pendingPatchBtn ? '1' : '0';
-          var keepOpenForReview = m.role === 'ai' && m.isPatch && (m.seq === aiBlocks.length || pendingPatchBtn);
-          var folded = isTurnFolded(m.turnKey, m.isPatch, overrides, keepOpenForReview);
+          var keepOpenForReview = m.isPatch && (!hasNewerTurnBelow || pendingPatchBtn);
+          var folded = isTurnFolded(m.turnKey, m.isPatch, overrides, keepOpenForReview, hasNewerTurnBelow);
           setTurnFoldVisualState(m.el, m.existingStrip, folded);
         });
       } finally {
@@ -1003,57 +1171,85 @@
     }
 
     function teardownFolders() {
-      document.querySelectorAll('.tm-tf-folded-hidden, .tm-tf-turn-folded, .tm-tf-paired-prompt-hidden, .tm-tf-paired-prompt-strip-hidden').forEach(function (n) {
-        n.classList.remove('tm-tf-folded-hidden', 'tm-tf-turn-folded', 'tm-tf-paired-prompt-hidden', 'tm-tf-paired-prompt-strip-hidden');
+      if (document.body) document.body.classList.remove('tm-book-read-mode');
+      if (Core && typeof Core.unregisterComposerButton === 'function') {
+        Core.unregisterComposerButton(BOOK_BTN_ID);
+      }
+      document.querySelectorAll('.tm-tf-folded-hidden, .tm-tf-turn-folded, .tm-tf-paired-child-hidden, .tm-tf-paired-answer-toggle-hidden, .tm-tf-book-hidden, .tm-tf-book-prompt-collapsed').forEach(function (n) {
+        n.classList.remove('tm-tf-folded-hidden', 'tm-tf-turn-folded', 'tm-tf-paired-child-hidden', 'tm-tf-paired-answer-toggle-hidden', 'tm-tf-book-hidden', 'tm-tf-book-prompt-collapsed');
       });
-      document.querySelectorAll('.tm-tf-header-strip').forEach(function (s) {
+      document.querySelectorAll('.tm-tf-header-strip, .tm-tf-book-summary-row').forEach(function (s) {
         s.remove();
       });
     }
 
     function setTurnFoldedByEl(blockEl, folded) {
       if (!blockEl) return false;
-      var strip = blockEl.querySelector(':scope > .tm-tf-header-strip');
-      var turnKey = blockEl.dataset && blockEl.dataset.tmTfKey;
+      /* If called with a paired Patch Answer, route automatically to its controlling Prompt shoulder! */
+      var targetEl = blockEl._tmTfControlledByPromptEl || blockEl;
+      var strip = targetEl.querySelector(':scope > .tm-tf-header-strip');
+      var turnKey = targetEl.dataset && targetEl.dataset.tmTfKey;
       if (!strip || !turnKey) return false;
       var ov = getChatOverrides();
       ov[turnKey] = !!folded;
       persistOverrides();
-      setTurnFoldVisualState(blockEl, strip, !!folded);
+      setTurnFoldVisualState(targetEl, strip, !!folded);
       return true;
     }
 
-    function setReadMode(enabled) {
-      isReadMode = !!enabled;
-      localStorage.setItem(READ_MODE_KEY, isReadMode ? '1' : '0');
+    function setAutoFoldPatches(enabled) {
+      autoFoldPatches = !!enabled;
+      localStorage.setItem(READ_MODE_KEY, autoFoldPatches ? '1' : '0');
       overridesByChat[getChatKey()] = {};
       persistOverrides();
       renderTurnFolders(true);
       if (Core) {
-        var foldedNow = document.querySelectorAll('.tm-tf-header-strip.is-folded:not(.tm-tf-paired-prompt-strip-hidden)').length;
         Core.showToast(
-          isReadMode
-            ? ('📖 Read Mode ON — folded ' + foldedNow + ' patch turn(s)')
-            : '📖 Read Mode OFF',
+          autoFoldPatches
+            ? '🩹 Auto-Fold Completed Patches ON (folds finished patches once a new prompt starts below)'
+            : '🩹 Auto-Fold Completed Patches OFF',
           2400
+        );
+      }
+    }
+
+    function setBookReadMode(enabled) {
+      isBookReadMode = !!enabled;
+      bookExpandedPrompts = {};
+      renderTurnFolders(true);
+      if (Core) {
+        Core.showToast(
+          isBookReadMode
+            ? '📖 Book Read Mode ON — hiding pills, patches & tone retries'
+            : '📖 Book Read Mode OFF — editing controls restored',
+          2200
         );
       }
     }
 
     window.TMTurnFolder = {
       refresh: renderTurnFolders,
-      setReadMode: setReadMode,
-      isReadMode: function () { return isReadMode; },
+      setAutoFoldPatches: setAutoFoldPatches,
+      isAutoFoldPatches: function () { return autoFoldPatches; },
+      setBookReadMode: setBookReadMode,
+      isBookReadMode: function () { return isBookReadMode; },
+      /* Backward-compatible aliases */
+      setReadMode: setAutoFoldPatches,
+      isReadMode: function () { return autoFoldPatches; },
       setTurnFolded: setTurnFoldedByEl
     };
 
     function setEnabled(on) {
       active = !!on;
       if (active) {
-        renderTurnFolders();
+        renderTurnFolders(true);
         if (Core) {
           Core.onDomChange('tm-turn-folder', renderTurnFolders, { debounce: 300, pauseDuringStream: true });
-          Core.onChatChange('tm-turn-folder', renderTurnFolders);
+          Core.onChatChange('tm-turn-folder', function () {
+            bookExpandedPrompts = {};
+            lastTurnCountsSig = '';
+            renderTurnFolders(true);
+          });
         }
       } else {
         if (Core) {

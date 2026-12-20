@@ -14,7 +14,7 @@
     return;
   }
 
-  var VERSION = '2.6.1';
+  var VERSION = '2.6.2';
   var CFG_KEY = 'tm_suite_hub_cfg_v1';
   var BUST_KEY = 'tm_suite_bust_ts';
   var HIDDEN_PAGES_KEY = 'tm_hidden_pages_v1';
@@ -972,12 +972,15 @@
     });
     if (preset.readMode) {
       localStorage.setItem('tm_turn_read_mode_v2', '1');
-      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
-        window.TMTurnFolder.setReadMode(true);
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setAutoFoldPatches === 'function') {
+        window.TMTurnFolder.setAutoFoldPatches(true);
+      }
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setBookReadMode === 'function') {
+        window.TMTurnFolder.setBookReadMode(true);
       }
     } else if (presetKey === 'drafting' || presetKey === 'polishing') {
-      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
-        window.TMTurnFolder.setReadMode(false);
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setBookReadMode === 'function') {
+        window.TMTurnFolder.setBookReadMode(false);
       }
     }
     showToast('Switched to ' + preset.label + (needsReload ? ' — click Reload to unload heavy modules' : ''), 2800);
@@ -1497,29 +1500,29 @@
     presetSec.appendChild(pWrap);
     body.appendChild(presetSec);
 
-    /* Quick Read Mode Switch (tucked cleanly inside Hub instead of cluttering top bar) */
+    /* Auto-Fold Completed Patches Switch (folds finished inline patches once a new prompt is started below them) */
     var readRow = document.createElement('div');
     readRow.className = 'tm-hub-row';
-    readRow.style.borderColor = 'rgba(52,211,153,0.28)';
+    readRow.style.borderColor = 'rgba(251,191,36,0.3)';
     var readInfo = document.createElement('div');
     readInfo.className = 'tm-hub-row-info';
     readInfo.innerHTML =
-      '<div class="tm-hub-row-title"><span>📖 Read Mode (Auto-Fold Patches)</span></div>' +
-      '<div class="tm-hub-row-desc">Automatically collapses inline patch prompts & replies so your story reads cleanly</div>';
+      '<div class="tm-hub-row-title"><span>🩹 Auto-Fold Completed Patches</span></div>' +
+      '<div class="tm-hub-row-desc">Auto-folds finished inline patches once a new prompt starts below them (keeps active patches open)</div>';
     var readSw = document.createElement('label');
     readSw.className = 'tm-hub-switch';
     var readCb = document.createElement('input');
     readCb.type = 'checkbox';
-    readCb.checked = (window.TMTurnFolder && typeof window.TMTurnFolder.isReadMode === 'function')
-      ? window.TMTurnFolder.isReadMode()
+    readCb.checked = (window.TMTurnFolder && typeof window.TMTurnFolder.isAutoFoldPatches === 'function')
+      ? window.TMTurnFolder.isAutoFoldPatches()
       : (localStorage.getItem('tm_turn_read_mode_v2') === '1');
     readCb.onchange = function () {
       if (readCb.checked && !isEnabled('turnFolder')) {
         setFeatureEnabled('turnFolder', true);
       }
       localStorage.setItem('tm_turn_read_mode_v2', readCb.checked ? '1' : '0');
-      if (window.TMTurnFolder && typeof window.TMTurnFolder.setReadMode === 'function') {
-        window.TMTurnFolder.setReadMode(readCb.checked);
+      if (window.TMTurnFolder && typeof window.TMTurnFolder.setAutoFoldPatches === 'function') {
+        window.TMTurnFolder.setAutoFoldPatches(readCb.checked);
       }
       renderHubPanel();
     };

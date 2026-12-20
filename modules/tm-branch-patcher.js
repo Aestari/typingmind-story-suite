@@ -2458,12 +2458,12 @@
       return false;
     }
 
-    /* Auto-unfold the matched Patch Answer (which also reveals its paired Patch Prompt!) */
+    /* Auto-unfold the matched Patch Pair (controlling Prompt shoulder + Answer below!) */
     if (window.TMTurnFolder && typeof window.TMTurnFolder.setTurnFolded === 'function') {
       window.TMTurnFolder.setTurnFolded(bestAns, false);
     }
 
-    var pairedPromptEl = bestAns._tmTfPairedPromptEl || null;
+    var pairedPromptEl = bestAns._tmTfControlledByPromptEl || bestAns._tmTfPairedPromptEl || null;
     setTimeout(function () {
       flashAndScrollTo(pairedPromptEl || bestAns);
       if (pairedPromptEl) {
