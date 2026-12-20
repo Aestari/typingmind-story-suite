@@ -479,28 +479,54 @@
     return paragraphs;
   }
 
-  /* --- Smart Retry, Back-Patch & Description-Change Classifier --- */
+  /* --- Smart Retry, Self-Audit, Alternate Plot & Back-Patch Classifier --- */
+  function isSelfAuditPromptText(t) {
+    var head = String(t || '').trim().slice(0, 420);
+    return /\*{0,2}\s*Self-Audit\s+Prompt\s*:?\*{0,2}/i.test(head) ||
+      /\bScan\s+your\s+response\s+against\s+the\s+Consolidated\s+Editorial\s+Principles\b/i.test(head) ||
+      (/\bConsolidated\s+Editorial\s+Principles\b/i.test(head) && /\bRevise\s+any\s+violations\s+found\b/i.test(String(t || '')));
+  }
+
   function classifyUserTurn(promptText) {
     var t = (promptText || '').trim();
 
+    if (isSelfAuditPromptText(t)) {
+      return {
+        mode: 'retry_fix',
+        isSelfAudit: true,
+        isAlternatePlot: false,
+        uncertain: false,
+        badge: '🔍 Self-Audit Retry',
+        reason: 'Self-Audit Prompt rewrite (Appended Retry — keeps polished rewrite, skips pre-audit draft above)'
+      };
+    }
+
     if (isBackPatchPromptText(t)) {
-      return { mode: 'back_patch', uncertain: false, reason: 'Back-patch correction (skips itself, keeps preceding answer)' };
+      return { mode: 'back_patch', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '↩️ Back-Patch Turn (Skipped Self)', reason: 'Back-patch correction (skips itself, keeps preceding answer)' };
     }
 
-    if (/\b(?:change\s+plot|different\s+plot|alternate\s+plot|new\s+direction|plot\s+twist|instead\s+have\s+them)\b/i.test(t)) {
-      return { mode: 'followup', uncertain: false, reason: 'Plot change' };
+    /* Check Plot Changes / Alternate Branches FIRST (even if phrased as "Try again, but...") */
+    if (/\b(?:change\s+(?:the\s+)?plot|different\s+plot|alternate\s+plot|alt\s+plot|new\s+direction|different\s+direction|plot\s+twist|different\s+ending|different\s+outcome|alternate\s+version|change\s+what\s+happens|go\s+a\s+different\s+way|try\s+a\s+different|instead\s+have\s+(?:him|her|them|us)|this\s+time\s+(?:have|she|he|they|make\s+(?:him|her|them))|instead\s+(?:she|he|they)\b|branch\s+where|what\s+if\b|change\s+the\s+scene\s+so)\b/i.test(t)) {
+      return {
+        mode: 'followup',
+        isSelfAudit: false,
+        isAlternatePlot: true,
+        uncertain: true,
+        badge: '🔀 Alternate Plot (Confirm?)',
+        reason: 'Alternate plot branch detected — included as New Entry by default; confirm above if you want Appended Retry instead'
+      };
     }
 
-    if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification)/i.test(t) ||
-        /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|it\s+would\s+be\s+then|not\s+really\s+a?\s*[a-z]+)\b/i.test(t)) {
-      return { mode: 'retry_fix', uncertain: false, reason: 'Description / presentation correction' };
+    if (/^(?:try\s+again|regenerate|rewrite|redo|fix\s+|style\s+auto-patch|style\s+patch|small\s+things?|minor\s+change|quick\s+fix|clarification|tone\s+down|less\s+clinical|more\s+descriptive|more\s+sensory)/i.test(t) ||
+        /\b(?:keep\s+it\s+mostly\s+the\s+same|make\s+the\s+dialogue|avoid\s+example|do\s+not\s+list\s+all\s+of\s+the\s+details|like\s+a\s+checklist|rather\s+than\s+"[^"]+"|instead\s+of\s+"[^"]+"|it\s+would\s+be\s+then|not\s+really\s+a?\s*[a-z]+|tone\s+down\s+the|less\s+meta|too\s+clinical)\b/i.test(t)) {
+      return { mode: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '🔀 Appended Retry', reason: 'Description / presentation correction' };
     }
 
     if (/^(?:actually|wait|instead|make\s+it|change\s+the|revise)\b/i.test(t) || (/"[^"]{10,}"/.test(t) && t.length < 480)) {
-      return { mode: 'retry_fix', uncertain: true, reason: 'Possible inline description tweak — verify if retry or plot continuation' };
+      return { mode: 'retry_fix', isSelfAudit: false, isAlternatePlot: false, uncertain: true, badge: '⚠️ Possible Appended Retry', reason: 'Possible inline description tweak — verify if retry or plot continuation' };
     }
 
-    return { mode: 'followup', uncertain: false, reason: 'Story continuation' };
+    return { mode: 'followup', isSelfAudit: false, isAlternatePlot: false, uncertain: false, badge: '', reason: 'Story continuation' };
   }
 
   function extractCleanUserPromptText(userNode) {
@@ -1363,7 +1389,12 @@
           } else if (cls.mode === 'retry_fix') {
             newlyFlaggedCount++;
             turn.skippedAsPatched = false;
-            turn.scanFlaggedBadge = cls.uncertain ? '⚠️ Scan: Possible Appended Retry' : '🔀 Scan: Auto-Flagged Appended Retry';
+            turn.scanFlaggedBadge = cls.isSelfAudit
+              ? '🔍 Self-Audit Retry'
+              : (cls.uncertain ? '⚠️ Scan: Possible Appended Retry' : '🔀 Scan: Auto-Flagged Appended Retry');
+          } else if (cls.isAlternatePlot) {
+            turn.skippedAsPatched = false;
+            turn.scanFlaggedBadge = '🔀 Alternate Plot (Confirm?)';
           } else {
             turn.skippedAsPatched = false;
             turn.scanFlaggedBadge = '';
@@ -1431,6 +1462,15 @@
         if (!turn) return;
         turn.activePageIdx = nextIdx;
         var viewedPg = turn.pages[nextIdx];
+
+        if (turnIdx > 0 && viewedPg && !turn.userLocked) {
+          var pgCls = classifyUserTurn(viewedPg.promptText || '');
+          turn.mode = pgCls.mode;
+          turn.uncertain = pgCls.uncertain;
+          turn.reason = pgCls.reason;
+          turn.skippedAsPatched = (pgCls.mode === 'back_patch');
+          turn.scanFlaggedBadge = pgCls.badge || '';
+        }
 
         if (syncPreviewAndFollowBranch && viewedPg && Array.isArray(viewedPg.downstreamChain) && viewedPg.downstreamChain.length > 0) {
           var prefixTurns = extracted.turns.slice(0, turnIdx + 1);
