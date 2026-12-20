@@ -658,6 +658,7 @@
     var isReadMode = localStorage.getItem(READ_MODE_KEY) === '1';
     var active = false;
     var isRendering = false;
+    var lastTurnCountsSig = '';
 
     function getChatOverrides() {
       var ck = getChatKey();
@@ -717,11 +718,17 @@
       });
     }
 
-    function isTurnFolded(turnKey, isPatch, overrides) {
+    function isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview) {
       if (Object.prototype.hasOwnProperty.call(overrides, turnKey)) {
         return overrides[turnKey] === true;
       }
+      if (keepOpenForReview) return false;
       return isReadMode && isPatch;
+    }
+
+    function hasUnappliedPatchButton(blockEl) {
+      if (!blockEl || !blockEl.querySelector) return false;
+      return !!blockEl.querySelector('.tm-bp-turn-bar .tm-bp-btn.amber');
     }
 
     function renderTurnFolders(forceRecheck) {
@@ -733,20 +740,26 @@
 
         var aiBlocks = Core ? Core.getAssistantBlocks() : [];
         var userBlocks = Core ? Core.getUserBlocks() : [];
+        var countsSig = getChatKey() + '|' + userBlocks.length + '|' + aiBlocks.length + '|' + (isReadMode ? '1' : '0');
 
-        /* Fast-skip when not forced and every visible turn already has its fold strip mounted */
-        if (!forceRecheck) {
+        /* Fast-skip when not forced, turn count hasn't changed, and every visible turn already has its fold strip mounted */
+        if (!forceRecheck && countsSig === lastTurnCountsSig) {
           var needsWork = false;
           for (var u = 0; u < userBlocks.length; u++) {
             if (!userBlocks[u].dataset.tmTfKey || !userBlocks[u].querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
           }
           if (!needsWork) {
             for (var a = 0; a < aiBlocks.length; a++) {
-              if (!aiBlocks[a].dataset.tmTfKey || !aiBlocks[a].querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
+              var ab = aiBlocks[a];
+              if (!ab.dataset.tmTfKey || !ab.querySelector(':scope > .tm-tf-header-strip')) { needsWork = true; break; }
+              /* Also re-evaluate if a pending patch button just appeared/disappeared on a patch answer */
+              var hasPendingNow = hasUnappliedPatchButton(ab) ? '1' : '0';
+              if (ab.dataset.tmTfPending !== hasPendingNow) { needsWork = true; break; }
             }
           }
           if (!needsWork) return;
         }
+        lastTurnCountsSig = countsSig;
 
         var combined = [];
         userBlocks.forEach(function (node) { combined.push({ role: 'user', el: node }); });
@@ -820,30 +833,30 @@
               btn.type = 'button';
               btn.className = 'tm-tf-toggle-btn';
 
-              (function (capturedEl, capturedKey) {
+              (function (capturedEl, capturedKey, capturedStrip) {
                 btn.addEventListener('click', function (e) {
                   e.preventDefault();
                   e.stopPropagation();
                   e.stopImmediatePropagation();
                   var ov = getChatOverrides();
-                  var nowPatch = capturedEl.dataset.tmTfPatch === '1';
-                  ov[capturedKey] = !isTurnFolded(capturedKey, nowPatch, ov);
+                  var currentlyFolded = capturedStrip.classList.contains('is-folded');
+                  var nextFolded = !currentlyFolded;
+                  ov[capturedKey] = nextFolded;
                   persistOverrides();
-                  renderTurnFolders(false);
+                  setTurnFoldVisualState(capturedEl, capturedStrip, nextFolded);
                 });
-                strip.addEventListener('click', function (e) {
+                capturedStrip.addEventListener('click', function (e) {
                   if (e.target && e.target.closest && e.target.closest('.tm-tf-toggle-btn')) return;
-                  var ov = getChatOverrides();
-                  var nowPatch = capturedEl.dataset.tmTfPatch === '1';
-                  if (isTurnFolded(capturedKey, nowPatch, ov)) {
+                  if (capturedStrip.classList.contains('is-folded')) {
                     e.preventDefault();
                     e.stopPropagation();
+                    var ov = getChatOverrides();
                     ov[capturedKey] = false;
                     persistOverrides();
-                    renderTurnFolders(false);
+                    setTurnFoldVisualState(capturedEl, capturedStrip, false);
                   }
                 });
-              })(item.el, turnKey);
+              })(item.el, turnKey, strip);
 
               strip.appendChild(leftGroup);
               strip.appendChild(btn);
@@ -855,7 +868,11 @@
           if (item.role === 'user') prevWasPatchPrompt = isPatch;
           else prevWasPatchPrompt = false;
 
-          var folded = isTurnFolded(turnKey, isPatch, overrides);
+          /* Never auto-fold an inline patch reply while it is the latest AI reply or still has an unapplied Patch button! */
+          var pendingPatchBtn = item.role === 'ai' && hasUnappliedPatchButton(item.el);
+          if (item.role === 'ai') item.el.dataset.tmTfPending = pendingPatchBtn ? '1' : '0';
+          var keepOpenForReview = item.role === 'ai' && isPatch && (seq === aiBlocks.length || pendingPatchBtn);
+          var folded = isTurnFolded(turnKey, isPatch, overrides, keepOpenForReview);
           setTurnFoldVisualState(item.el, existingStrip, folded);
         });
       } finally {

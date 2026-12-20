@@ -54,6 +54,7 @@
   var IDB_DOC_STORE = 'tm_style_linter_docs_v16';
   var STYLE_ID = 'tm-ext-stylelinter-style';
   var POPOVER_ID = 'tm-ext-stylelinter-popover';
+  var PATCH_QUEUE_TRAY_ID = 'tm-sl-patch-queue-tray';
   var DRAWER_ID = 'tm-ext-stylelinter-drawer';
   var TOOLBAR_BTN_ID = 'tm-ext-stylelinter-toolbar-btn';
   var MOBILE_NOTE_BTN_ID = 'tm-ext-stylelinter-mobilenote-btn';
@@ -1109,7 +1110,26 @@
 
     'mark.tm-sl-exact-mark { background: rgba(248, 113, 113, 0.35); color: #fef2f2; border-bottom: 2px solid #f87171; border-radius: 3px; padding: 0 2px; transition: background-color 0.6s ease; }',
     '@keyframes tmSlPulse { 0% { background-color: rgba(56, 189, 248, 0.32); } 100% { background-color: transparent; } }',
-    '.tm-sl-flash-target { animation: tmSlPulse 1.8s ease-out; border-radius: 6px; }'
+    '.tm-sl-flash-target { animation: tmSlPulse 1.8s ease-out; border-radius: 6px; }',
+
+    /* Compact Multi-Edit Patch Queue Tray (sits cleanly above prompt box — hides verbose patch instructions!) */
+    '#' + PATCH_QUEUE_TRAY_ID + ' { display: none; flex-direction: column; gap: 6px; margin: 0 auto 6px auto; width: 100%; max-width: 860px; box-sizing: border-box; background: #14161e; border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 10px; padding: 8px 10px; color: #f4f4f5; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }',
+    '#' + PATCH_QUEUE_TRAY_ID + '.has-items { display: flex; }',
+    '.tm-sl-pq-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }',
+    '.tm-sl-pq-title { font-size: 11.5px; font-weight: 700; color: #bae6fd; display: inline-flex; align-items: center; gap: 6px; }',
+    '.tm-sl-pq-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }',
+    '.tm-sl-pq-list { display: flex; flex-direction: column; gap: 5px; max-height: 170px; overflow-y: auto; }',
+    '.tm-sl-pq-item { background: #0e1016; border: 1px solid rgba(255,255,255,0.1); border-radius: 7px; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }',
+    '.tm-sl-pq-item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }',
+    '.tm-sl-pq-quote { font-size: 11.5px; color: #fef3c7; line-height: 1.38; word-break: break-word; flex: 1 1 auto; }',
+    '.tm-sl-pq-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); margin-right: 5px; white-space: nowrap; }',
+    '.tm-sl-pq-tag.strict { background: rgba(248, 113, 113, 0.16); color: #fca5a5; border-color: rgba(248, 113, 113, 0.38); }',
+    '.tm-sl-pq-tag.patch { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.38); }',
+    '.tm-sl-pq-tag.style { background: rgba(251, 191, 36, 0.16); color: #fde68a; border-color: rgba(251, 191, 36, 0.38); }',
+    '.tm-sl-pq-note { width: 100%; box-sizing: border-box; background: #161822; color: #e4e4e7; border: 1px solid rgba(255,255,255,0.14); border-radius: 5px; padding: 4px 7px; font-size: 11px; font-family: inherit; }',
+    '.tm-sl-pq-note:focus { outline: none; border-color: rgba(56, 189, 248, 0.55); }',
+    '.tm-sl-pq-preview { display: none; background: #0a0c10; border: 1px dashed rgba(167, 139, 250, 0.4); border-radius: 7px; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: #d4d4d8; white-space: pre-wrap; max-height: 170px; overflow-y: auto; line-height: 1.45; }',
+    '.tm-sl-pq-preview.open { display: block; }'
   ].join('\n');
 
   function ensureStyle() {
@@ -2670,31 +2690,396 @@ function stripExistingPatchFromPromptText(text) {
       .trim();
   }
 
-  function insertIntoPrompt(textToInsert) {
+  function findMainComposerInput() {
     var nodes = document.querySelectorAll('textarea, [contenteditable="true"]');
-    var inputBox = null;
     for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i].closest('#' + POPOVER_ID + ', #' + DRAWER_ID)) continue;
+      if (nodes[i].closest('#' + POPOVER_ID + ', #' + DRAWER_ID + ', #' + PATCH_QUEUE_TRAY_ID)) continue;
       var r = nodes[i].getBoundingClientRect();
-      if (r.width > 140 && r.height > 20) { inputBox = nodes[i]; break; }
+      if (r.width > 140 && r.height > 20) return nodes[i];
     }
-    if (!inputBox) return;
+    return null;
+  }
 
+  function readMainComposerText() {
+    var box = findMainComposerInput();
+    if (!box) return '';
+    return String(box.tagName === 'TEXTAREA' ? (box.value || '') : (box.innerText || '')).trim();
+  }
+
+  function writeMainComposerText(nextValue, replaceAll) {
+    var inputBox = findMainComposerInput();
+    if (!inputBox) return null;
     inputBox.focus();
     if (inputBox.tagName === 'TEXTAREA') {
-      var existing = stripExistingPatchFromPromptText(inputBox.value || '');
+      var existing = replaceAll ? '' : stripExistingPatchFromPromptText(inputBox.value || '');
       var prefix = existing ? existing + '\n\n' : '';
-      var nextValue = prefix + textToInsert;
+      var val = prefix + nextValue;
       var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-      nativeSetter.call(inputBox, nextValue);
+      nativeSetter.call(inputBox, val);
       inputBox.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
-      var existingEdit = stripExistingPatchFromPromptText(inputBox.innerText || '');
-      var nextEdit = existingEdit ? existingEdit + '\n\n' + textToInsert : textToInsert;
+      var existingEdit = replaceAll ? '' : stripExistingPatchFromPromptText(inputBox.innerText || '');
+      var nextEdit = existingEdit ? existingEdit + '\n\n' + nextValue : nextValue;
       inputBox.innerText = nextEdit;
       inputBox.dispatchEvent(new Event('input', { bubbles: true }));
     }
+    return inputBox;
   }
+
+  function insertIntoPrompt(textToInsert) {
+    writeMainComposerText(textToInsert, false);
+  }
+
+  /* =====================================================================
+     MULTI-EDIT PATCH QUEUE TRAY (Keeps mobile/desktop prompt box clean!)
+     ===================================================================== */
+  var patchQueue = [];
+  var patchQueueShowInstructions = false;
+  var patchQueueSendingLock = false;
+
+  function buildAltSuffixForItem(item) {
+    if (!item || item.altMode !== 'multi') {
+      return 'Output ONLY ONE revised version of the highlighted target.';
+    }
+    var cnt = (item.altCount >= 3 && item.altCount <= 5) ? item.altCount : 3;
+    var labels = [];
+    for (var i = 1; i <= cnt; i++) labels.push('"Option ' + i + ':"');
+    return 'Provide ' + cnt + ' distinct alternative revisions of the highlighted target, each starting on its own line with ' + labels.join(', ') + ' followed by the revised text.';
+  }
+
+  function compilePatchQueuePrompt(extraNote) {
+    if (!patchQueue.length) return '';
+    var globalExtra = String(extraNote || '').trim();
+
+    if (patchQueue.length === 1) {
+      var it = patchQueue[0];
+      var combinedNote = [it.note || '', globalExtra].filter(Boolean).join(' — ');
+      var ctxBlock = 'Paragraph context (for reference only; do NOT edit non-highlighted text):\n> "' + (it.markedContext || it.quote) + '"';
+      var altLine = '\n' + buildAltSuffixForItem(it);
+      if (it.mode === 'fuzzy') {
+        return 'Fuzzy Context Revision (use surrounding paragraph only for tone/flow context; revise ONLY the highlighted target):\nHighlighted target: "' +
+          it.quote + '"\n' + ctxBlock + '\nRevision direction: ' + (combinedNote || 'Improve flow and naturalness while preserving intent.') + altLine;
+      }
+      if (it.mode === 'strict') {
+        return 'Strict Rewrite / Cut (use paragraph context only to locate the passage; replace ONLY the highlighted target with zero changes to surrounding text):\nHighlighted target: "' +
+          it.quote + '"\n' + ctxBlock + '\nReplace with: ' + (combinedNote || 'Rewrite cleanly and directly.') + altLine;
+      }
+      if (it.mode === 'style') {
+        var repTag = (it.strikesCount || 0) > 1 ? ' [REPEAT OFFENDER x' + it.strikesCount + ']' : '';
+        var catsTxt = (it.categories && it.categories.length) ? (' (' + it.categories.join(' + ') + ')') : '';
+        return 'Style Patch' + repTag + catsTxt + ': Modify ONLY the highlighted target "' + it.quote + '" inside the paragraph below' +
+          (combinedNote ? (' — Fix: ' + combinedNote) : '') + '.\n' + ctxBlock + altLine;
+      }
+      return 'Revise ONLY the highlighted target within this paragraph (do NOT alter surrounding context or regenerate the whole reply):\nHighlighted target: "' +
+        it.quote + '"\n' + ctxBlock + '\nRevision direction: ' + (combinedNote || 'Revise cleanly.') + altLine;
+    }
+
+    /* 2+ queued edits -> Exact multi-target format parsed natively by TMBranchPatcher! */
+    var lines = [
+      'Surgical Line-Patch Request (revise ONLY the highlighted target inside each Target block below; do NOT alter surrounding text or regenerate the whole story):'
+    ];
+    if (globalExtra) {
+      lines.push('Overall note: ' + globalExtra);
+    }
+    var modeRuleDesc = {
+      fuzzy: 'Fuzzy Context Revision — blend with surrounding paragraph tone, revise ONLY the highlighted target',
+      patch: 'Targeted Patch — anchor with context, revise ONLY the highlighted target',
+      strict: 'Strict Rewrite / Cut — strictly replace/cut ONLY the highlighted target with zero surrounding edits',
+      style: 'Style Patch — fix flagged style issue in ONLY the highlighted target'
+    };
+    patchQueue.forEach(function (item, idx) {
+      var turnTag = (typeof item.turnIndex === 'number' && item.turnIndex >= 0) ? (' [Assistant Turn #' + (item.turnIndex + 1) + ']') : '';
+      lines.push('');
+      lines.push('Target #' + (idx + 1) + turnTag + ' (' + (modeRuleDesc[item.mode] || modeRuleDesc.patch) + '):');
+      lines.push('> "' + item.quote + '"');
+      if (item.markedContext && item.markedContext !== item.quote) {
+        lines.push('Paragraph context (reference only): > "' + item.markedContext + '"');
+      }
+      if (item.categories && item.categories.length) {
+        lines.push('Style Rule(s): ' + item.categories.join(' + '));
+      }
+      lines.push('Revision direction: ' + (item.note ? item.note : 'Revise cleanly to match story style.'));
+    });
+    var tLabels = patchQueue.map(function (_x, i) { return '"Target #' + (i + 1) + ':"'; });
+    lines.push('');
+    lines.push('Output format: Return ONLY the revised replacement text for each target, labeled ' + tLabels.join(', ') + ' in order (one clean replacement per target; do NOT include [Assistant Turn] tags, commentary, or surrounding unchanged paragraphs).');
+    return lines.join('\n');
+  }
+
+  function findTypingMindSendButton() {
+    var endPart = document.querySelector('[data-element-id="chat-space-end-part"]') || document;
+    var direct = endPart.querySelector('button[data-element-id="send-button"], button[aria-label="Send"], button[aria-label*="Send message"], button[type="submit"]');
+    if (direct && !direct.disabled) return direct;
+    var btns = endPart.querySelectorAll('button');
+    for (var i = btns.length - 1; i >= 0; i--) {
+      var b = btns[i];
+      if (b.disabled || b.closest('[data-tm-ui="1"]')) continue;
+      var lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' + (b.textContent || '')).toLowerCase();
+      if (/\bsend\b/.test(lbl)) return b;
+    }
+    return null;
+  }
+
+  function clearPatchQueue() {
+    patchQueue = [];
+    patchQueueShowInstructions = false;
+    renderPatchQueueTray();
+  }
+
+  function dispatchCompiledPatchQueue(opts) {
+    opts = opts || {};
+    if (!patchQueue.length) return;
+    var extraNote = readMainComposerText();
+    var compiled = compilePatchQueuePrompt(extraNote);
+    var batchTargets = patchQueue.map(function (it) {
+      return { turnIndex: it.turnIndex, originalQuote: it.quote };
+    });
+
+    if (window.TMBranchPatcher && typeof window.TMBranchPatcher.setOriginBatch === 'function') {
+      window.TMBranchPatcher.setOriginBatch(batchTargets);
+    }
+
+    if (opts.loadRawOnly) {
+      clearPatchQueue();
+      writeMainComposerText(compiled, true);
+      return;
+    }
+
+    var first = patchQueue[0];
+    if (isBranchAppendToggleOn() && window.TMBranchPatcher && typeof window.TMBranchPatcher.appendToLastPrompt === 'function') {
+      clearPatchQueue();
+      window.TMBranchPatcher.appendToLastPrompt(first.quote, first.turnIndex, compiled, true, { autoSubmit: !!opts.autoSubmit });
+      return;
+    }
+
+    /* New-prompt send: inject full hidden instructions + queued targets right into composer and submit cleanly */
+    patchQueueSendingLock = true;
+    clearPatchQueue();
+    var box = writeMainComposerText(compiled, true);
+    if (opts.autoSubmit && box) {
+      setTimeout(function () {
+        var sendBtn = findTypingMindSendButton();
+        if (sendBtn) {
+          sendBtn.click();
+        } else {
+          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        }
+        setTimeout(function () { patchQueueSendingLock = false; }, 350);
+      }, 45);
+    } else {
+      setTimeout(function () { patchQueueSendingLock = false; }, 120);
+    }
+  }
+
+  function enqueuePatchItem(itemDef) {
+    var cleanQ = String((itemDef && itemDef.quote) || '').trim();
+    if (!cleanQ) return;
+    var tIdx = (itemDef && typeof itemDef.turnIndex === 'number') ? itemDef.turnIndex : currentSelectionTurnIdx;
+    var existing = null;
+    for (var i = 0; i < patchQueue.length; i++) {
+      if (patchQueue[i].quote === cleanQ && patchQueue[i].turnIndex === tIdx) {
+        existing = patchQueue[i];
+        break;
+      }
+    }
+    if (existing) {
+      existing.mode = itemDef.mode || existing.mode;
+      existing.modeLabel = itemDef.modeLabel || existing.modeLabel;
+      if (itemDef.note) existing.note = itemDef.note;
+      existing.altMode = itemDef.altMode || existing.altMode;
+      existing.altCount = itemDef.altCount || existing.altCount;
+      if (itemDef.categories && itemDef.categories.length) existing.categories = itemDef.categories;
+    } else {
+      patchQueue.push({
+        id: 'pq-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        mode: itemDef.mode || 'patch',
+        modeLabel: itemDef.modeLabel || '🩹 Patch',
+        quote: cleanQ,
+        turnIndex: tIdx,
+        markedContext: itemDef.markedContext || currentSelectionContextText || cleanQ,
+        note: String(itemDef.note || '').trim(),
+        altMode: itemDef.altMode || 'single',
+        altCount: itemDef.altCount || 3,
+        categories: itemDef.categories || [],
+        strikesCount: itemDef.strikesCount || 0
+      });
+    }
+    renderPatchQueueTray();
+    if (window.TMCore && typeof window.TMCore.showToast === 'function') {
+      window.TMCore.showToast('🩹 Queued edit #' + patchQueue.length + ' (prompt stays clean — tap Send or highlight more!)', 2400);
+    }
+  }
+
+  function renderPatchQueueTray() {
+    var tray = document.getElementById(PATCH_QUEUE_TRAY_ID);
+    var endPart = document.querySelector('[data-element-id="chat-space-end-part"]');
+    if (!patchQueue.length) {
+      if (tray) tray.classList.remove('has-items');
+      return;
+    }
+    ensureStyle();
+    if (!tray) {
+      tray = document.createElement('div');
+      tray.id = PATCH_QUEUE_TRAY_ID;
+      tray.setAttribute('data-tm-ui', '1');
+    }
+    if (endPart && tray.parentElement !== endPart) {
+      endPart.insertBefore(tray, endPart.firstChild);
+    } else if (!endPart && !tray.parentElement && document.body) {
+      tray.style.cssText = 'position:fixed;bottom:78px;left:10px;right:10px;z-index:9990;';
+      document.body.appendChild(tray);
+    }
+    tray.classList.add('has-items');
+    tray.innerHTML = '';
+
+    var head = document.createElement('div');
+    head.className = 'tm-sl-pq-head';
+
+    var title = document.createElement('div');
+    title.className = 'tm-sl-pq-title';
+    title.textContent = '🩹 Queued Edits (' + patchQueue.length + ')';
+    var modeHint = document.createElement('span');
+    modeHint.style.cssText = 'font-size:10px;color:#9ca3af;font-weight:500;';
+    modeHint.textContent = isBranchAppendToggleOn() ? '· Branch Append' : '· Instructions hidden';
+    title.appendChild(modeHint);
+
+    var acts = document.createElement('div');
+    acts.className = 'tm-sl-pq-actions';
+
+    var previewDiv = document.createElement('div');
+    previewDiv.className = 'tm-sl-pq-preview' + (patchQueueShowInstructions ? ' open' : '');
+    function refreshPreviewText() {
+      previewDiv.textContent = compilePatchQueuePrompt(readMainComposerText());
+    }
+
+    var instrBtn = document.createElement('button');
+    instrBtn.type = 'button';
+    instrBtn.className = 'tm-sl-pop-btn' + (patchQueueShowInstructions ? ' audit active' : '');
+    instrBtn.textContent = patchQueueShowInstructions ? '🙈 Hide Rules' : '👁 Instructions';
+    instrBtn.title = 'Inspect the exact hidden patch instructions that will be sent to the AI';
+    instrBtn.onclick = function (e) {
+      e.stopPropagation();
+      patchQueueShowInstructions = !patchQueueShowInstructions;
+      if (patchQueueShowInstructions) refreshPreviewText();
+      renderPatchQueueTray();
+    };
+
+    var rawBtn = document.createElement('button');
+    rawBtn.type = 'button';
+    rawBtn.className = 'tm-sl-pop-btn';
+    rawBtn.textContent = '📋 Raw';
+    rawBtn.title = 'Expand full prompt text into the composer box for manual editing';
+    rawBtn.onclick = function (e) {
+      e.stopPropagation();
+      dispatchCompiledPatchQueue({ loadRawOnly: true });
+    };
+
+    var clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'tm-sl-pop-btn warn';
+    clrBtn.textContent = '✕ Clear';
+    clrBtn.onclick = function (e) {
+      e.stopPropagation();
+      clearPatchQueue();
+    };
+
+    var sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'tm-sl-pop-btn emerald active';
+    sendBtn.textContent = '📤 Send (' + patchQueue.length + ')';
+    sendBtn.title = 'Attach hidden patch instructions and send all queued edits together';
+    sendBtn.onclick = function (e) {
+      e.stopPropagation();
+      dispatchCompiledPatchQueue({ autoSubmit: true });
+    };
+
+    acts.appendChild(instrBtn);
+    acts.appendChild(rawBtn);
+    acts.appendChild(clrBtn);
+    acts.appendChild(sendBtn);
+    head.appendChild(title);
+    head.appendChild(acts);
+    tray.appendChild(head);
+
+    var list = document.createElement('div');
+    list.className = 'tm-sl-pq-list';
+    patchQueue.forEach(function (item, idx) {
+      var row = document.createElement('div');
+      row.className = 'tm-sl-pq-item';
+
+      var top = document.createElement('div');
+      top.className = 'tm-sl-pq-item-top';
+
+      var qDiv = document.createElement('div');
+      qDiv.className = 'tm-sl-pq-quote';
+      var tag = document.createElement('span');
+      tag.className = 'tm-sl-pq-tag ' + (item.mode || 'patch');
+      var turnTxt = (typeof item.turnIndex === 'number' && item.turnIndex >= 0) ? (' · T' + (item.turnIndex + 1)) : '';
+      tag.textContent = '#' + (idx + 1) + ' ' + item.modeLabel + turnTxt + (item.altMode === 'multi' ? (' · ' + item.altCount + ' alts') : '');
+      qDiv.appendChild(tag);
+      var qSpan = document.createElement('span');
+      qSpan.textContent = '"' + (item.quote.length > 140 ? (item.quote.slice(0, 140) + '…') : item.quote) + '"';
+      qDiv.appendChild(qSpan);
+
+      var rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'tm-sl-close-x';
+      rmBtn.textContent = '✕';
+      rmBtn.title = 'Remove queued edit #' + (idx + 1);
+      rmBtn.onclick = function (e) {
+        e.stopPropagation();
+        patchQueue.splice(idx, 1);
+        renderPatchQueueTray();
+      };
+
+      top.appendChild(qDiv);
+      top.appendChild(rmBtn);
+      row.appendChild(top);
+
+      var noteInp = document.createElement('input');
+      noteInp.type = 'text';
+      noteInp.className = 'tm-sl-pq-note';
+      noteInp.placeholder = 'Optional edit note for #' + (idx + 1) + ' (e.g. make more visceral, cut meta phrasing)...';
+      noteInp.value = item.note || '';
+      noteInp.oninput = function () {
+        item.note = noteInp.value;
+        if (patchQueueShowInstructions) refreshPreviewText();
+      };
+      row.appendChild(noteInp);
+      list.appendChild(row);
+    });
+    tray.appendChild(list);
+
+    if (patchQueueShowInstructions) refreshPreviewText();
+    tray.appendChild(previewDiv);
+  }
+
+  /* Auto-wrap queued edits seamlessly if user taps TypingMind's own Send button or presses Enter in the main composer */
+  document.addEventListener('click', function (e) {
+    if (!patchQueue.length || patchQueueSendingLock) return;
+    var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (!btn || btn.closest('[data-tm-ui="1"]')) return;
+    if (!btn.closest('[data-element-id="chat-space-end-part"]')) return;
+    var did = (btn.getAttribute('data-element-id') || '').toLowerCase();
+    var lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '') + ' ' + (btn.textContent || '')).toLowerCase();
+    if (did === 'send-button' || btn.type === 'submit' || /\bsend\b/.test(lbl)) {
+      e.preventDefault();
+      e.stopPropagation();
+      dispatchCompiledPatchQueue({ autoSubmit: true });
+    }
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (!patchQueue.length || patchQueueSendingLock) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    var t = e.target;
+    if (!t || t.closest('[data-tm-ui="1"]')) return;
+    if (t.tagName === 'TEXTAREA' && t.closest('[data-element-id="chat-space-end-part"]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      dispatchCompiledPatchQueue({ autoSubmit: true });
+    }
+  }, true);
   /* --- Unified Selection Popover (Wider Resizable Desktop Window + Mobile Half-Screen Sheet) --- */
   function extractSelectionScopes(sourceNode, selectedText) {
     var cleanSel = (selectedText || '').trim();
@@ -2937,12 +3322,18 @@ function stripExistingPatchFromPromptText(text) {
       updateToolbarBadge();
 
       if (alsoSendToPrompt) {
-        var repeatTag = strikesCount > 1 ? ' [REPEAT OFFENDER x' + strikesCount + ']' : '';
-        var msg = 'Style Patch' + repeatTag + ' (' + chosen.join(' + ') + '): Modify ONLY the highlighted target "' +
-                  currentSelectionText + '" inside the paragraph below' +
-                  (noteInput.value.trim() ? ' — Fix: ' + noteInput.value.trim() : '') + '.\n' +
-                  getContextBlockText() + getAlternativeDirectiveSuffix();
-        dispatchPopoverPatchAction(currentSelectionText, msg, msg);
+        enqueuePatchItem({
+          mode: 'style',
+          modeLabel: '🟡 Style',
+          quote: currentSelectionText,
+          turnIndex: currentSelectionTurnIdx,
+          markedContext: currentSelectionContextText || currentSelectionText,
+          note: noteInput.value.trim(),
+          altMode: altMode,
+          altCount: altCount,
+          categories: chosen,
+          strikesCount: strikesCount
+        });
       }
 
       noteInput.value = '';
@@ -2964,50 +3355,71 @@ function stripExistingPatchFromPromptText(text) {
       }
     });
 
-    /* Fuzzy: includes paragraph context for natural blending, restricted to revising ONLY the highlighted text */
+    /* Fuzzy: queues clean quote with hidden paragraph-blending instructions */
     var fuzzyQuoteBtn = el(document, 'button', {
       type: 'button',
       class: 'tm-sl-pop-btn audit',
       text: '≈ Fuzzy',
-      title: 'Use surrounding paragraph as context to blend a revision of ONLY the highlighted text',
+      title: 'Queue a Fuzzy Context edit (instructions stay hidden until sent — highlight more to queue multiple edits!)',
       onclick: function (e) {
         e.stopPropagation();
         if (!currentSelectionText) return;
-        var promptBody = 'Fuzzy Context Revision (use surrounding paragraph only for tone/flow context; revise ONLY the highlighted target):\nHighlighted target: "' +
-          currentSelectionText + '"\n' + getContextBlockText() + '\nRevision direction: ' + getAlternativeDirectiveSuffix();
-        dispatchPopoverPatchAction(currentSelectionText, promptBody, promptBody);
+        enqueuePatchItem({
+          mode: 'fuzzy',
+          modeLabel: '≈ Fuzzy',
+          quote: currentSelectionText,
+          turnIndex: currentSelectionTurnIdx,
+          markedContext: currentSelectionContextText || currentSelectionText,
+          note: noteInput.value.trim(),
+          altMode: altMode,
+          altCount: altCount
+        });
         hidePopover();
       }
     });
 
-    /* Patch: includes paragraph context for anchoring, restricted to revising ONLY the highlighted text */
+    /* Patch: queues clean quote with hidden anchored-patch instructions */
     var quickPatchBtn = el(document, 'button', {
       type: 'button',
       class: 'tm-sl-pop-btn emerald',
       text: '🩹 Patch',
-      title: 'Use paragraph context for anchoring, but revise ONLY the highlighted text',
+      title: 'Queue a Targeted Patch edit (instructions stay hidden until sent — highlight more to queue multiple edits!)',
       onclick: function (e) {
         e.stopPropagation();
         if (!currentSelectionText) return;
-        var promptBody = 'Revise ONLY the highlighted target within this paragraph (do NOT alter surrounding context or regenerate the whole reply):\nHighlighted target: "' +
-          currentSelectionText + '"\n' + getContextBlockText() + '\nRevision direction: ' + getAlternativeDirectiveSuffix();
-        dispatchPopoverPatchAction(currentSelectionText, promptBody, promptBody);
+        enqueuePatchItem({
+          mode: 'patch',
+          modeLabel: '🩹 Patch',
+          quote: currentSelectionText,
+          turnIndex: currentSelectionTurnIdx,
+          markedContext: currentSelectionContextText || currentSelectionText,
+          note: noteInput.value.trim(),
+          altMode: altMode,
+          altCount: altCount
+        });
         hidePopover();
       }
     });
 
-    /* Merged Hard + Cut / Strict: includes paragraph context for locating, strictly replaces ONLY the highlighted text */
+    /* Merged Hard + Cut / Strict: queues clean quote with hidden strict-replace instructions */
     var strictHardBtn = el(document, 'button', {
       type: 'button',
       class: 'tm-sl-pop-btn warn',
       text: '✂️ Strict / Hard',
-      title: 'Strictly replace/cut ONLY the highlighted text using paragraph context only to locate it',
+      title: 'Queue a Strict Rewrite / Cut edit (instructions stay hidden until sent — highlight more to queue multiple edits!)',
       onclick: function (e) {
         e.stopPropagation();
         if (!currentSelectionText) return;
-        var promptBody = 'Strict Rewrite / Cut (use paragraph context only to locate the passage; replace ONLY the highlighted target with zero changes to surrounding text):\nHighlighted target: "' +
-          currentSelectionText + '"\n' + getContextBlockText() + '\nReplace with: ' + getAlternativeDirectiveSuffix();
-        dispatchPopoverPatchAction(currentSelectionText, promptBody, promptBody);
+        enqueuePatchItem({
+          mode: 'strict',
+          modeLabel: '✂️ Strict',
+          quote: currentSelectionText,
+          turnIndex: currentSelectionTurnIdx,
+          markedContext: currentSelectionContextText || currentSelectionText,
+          note: noteInput.value.trim(),
+          altMode: altMode,
+          altCount: altCount
+        });
         hidePopover();
       }
     });
@@ -4524,7 +4936,7 @@ function stripExistingPatchFromPromptText(text) {
 
   /* --- Desktop Selection Handler --- */
   function handleSelectionChange(e) {
-    if (e && e.target && e.target.closest && e.target.closest('#' + POPOVER_ID + ', #' + DRAWER_ID)) return;
+    if (e && e.target && e.target.closest && e.target.closest('#' + POPOVER_ID + ', #' + DRAWER_ID + ', #' + PATCH_QUEUE_TRAY_ID)) return;
 
     var sel = window.getSelection ? window.getSelection() : null;
     var text = sel ? sel.toString().trim() : '';
@@ -4533,7 +4945,7 @@ function stripExistingPatchFromPromptText(text) {
     var range = sel.getRangeAt(0);
     var container = range.commonAncestorContainer;
     var elNode = container.nodeType === 1 ? container : container.parentElement;
-    if (!elNode || elNode.closest('#' + POPOVER_ID + ', #' + DRAWER_ID + ', textarea, input')) return;
+    if (!elNode || elNode.closest('#' + POPOVER_ID + ', #' + DRAWER_ID + ', #' + PATCH_QUEUE_TRAY_ID + ', textarea, input')) return;
 
     var rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) return;
@@ -4664,6 +5076,7 @@ function stripExistingPatchFromPromptText(text) {
       var lastSyncedAgentForChatSwitch = '';
       var chatSwitchSyncTimer = null;
       window.TMCore.onChatChange('tm-style-linter-agent', function () {
+        clearPatchQueue();
         if (chatSwitchSyncTimer) clearTimeout(chatSwitchSyncTimer);
         /* Wait briefly for TypingMind to render the newly selected chat's Agent header */
         chatSwitchSyncTimer = setTimeout(function () {
